@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from youtube_subs_opml.downloader import naming, worker, ytdlp
@@ -23,7 +23,7 @@ from youtube_subs_opml.downloader.worker import (
     run_prune,
     sync_library_art,
 )
-from youtube_subs_opml.web.db import Base
+from youtube_subs_opml.web.db import Base, make_session_factory
 from youtube_subs_opml.web.models import (
     Channel,
     Download,
@@ -41,7 +41,7 @@ PUB = datetime(2026, 3, 2, tzinfo=UTC)
 def db() -> Iterator[Session]:
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
-    session = sessionmaker(bind=engine)()
+    session = make_session_factory(engine)()
     try:
         yield session
     finally:

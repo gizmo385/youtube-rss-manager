@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
+from ..logs import configure_logging
 from .auth import register_oauth_clients
 from .auth import router as auth_router
 from .config import get_settings
@@ -29,6 +30,9 @@ from .templating import templates
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    # Without this the app's own loggers have no handler: INFO goes nowhere,
+    # and warnings and tracebacks reach stderr as bare multi-line text.
+    configure_logging()
     settings = get_settings()
     if settings.local_mode:
         # No Keycloak/Postgres locally: build the schema and skip OIDC setup.

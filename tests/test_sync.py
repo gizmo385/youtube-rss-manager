@@ -11,11 +11,10 @@ from __future__ import annotations
 
 import pytest
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from youtube_subs_opml import youtube as yt
-from youtube_subs_opml.web.db import Base
+from youtube_subs_opml.web.db import Base, make_session_factory
 from youtube_subs_opml.web.models import Channel, Subscription, User, YoutubeAccount
 from youtube_subs_opml.web.services import sync as sync_mod
 from youtube_subs_opml.web.services.crypto import encrypt_token
@@ -37,7 +36,7 @@ def _local_settings(monkeypatch):
 def db():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
-    with sessionmaker(bind=engine)() as session:
+    with make_session_factory(engine)() as session:
         session.add(User(id=USER_ID, oidc_sub="s", email="e"))
         session.commit()
         yield session

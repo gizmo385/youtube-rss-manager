@@ -12,11 +12,11 @@ import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from youtube_subs_opml import nebula
-from youtube_subs_opml.web.db import Base, get_db
+from youtube_subs_opml.web.db import Base, get_db, make_session_factory
 from youtube_subs_opml.web.deps import get_current_user
 from youtube_subs_opml.web.models import (
     Category,
@@ -161,7 +161,7 @@ def test_resolve_falls_back_to_feed_when_api_errors(upstream):
 def session_factory():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
-    factory = sessionmaker(bind=engine)
+    factory = make_session_factory(engine)
     with factory() as s:
         # Every archive feature switched on at the account level, so anything
         # that leaks through to a Nebula channel shows up.
@@ -228,6 +228,7 @@ def test_poll_caches_nebula_feed_without_recording_videos(db, monkeypatch):
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
     assert poller.poll_channel(CID, db, client) == 0
+    db.commit()  # the caller's job, as in poll_all_channels
     assert calls == ["https://rss.nebula.app/video/channels/tomscott.rss"]
     assert db.get(ChannelFeedCache, CID).xml == FEED
     assert db.execute(select(Video)).first() is None

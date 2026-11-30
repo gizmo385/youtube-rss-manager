@@ -14,12 +14,12 @@ import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, select
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from youtube_subs_opml import playlists
 from youtube_subs_opml.downloader import naming, worker, ytdlp
-from youtube_subs_opml.web.db import Base, get_db
+from youtube_subs_opml.web.db import Base, get_db, make_session_factory
 from youtube_subs_opml.web.deps import get_current_user
 from youtube_subs_opml.web.models import (
     Category,
@@ -194,7 +194,7 @@ def session_factory():
     # stub channel row fails here too.
     event.listen(engine, "connect", lambda conn, _: conn.execute("PRAGMA foreign_keys=ON"))
     Base.metadata.create_all(engine)
-    factory = sessionmaker(bind=engine)
+    factory = make_session_factory(engine)
     with factory() as s:
         # Shorts excluded and every archive feature on at the account level,
         # so anything leaking through to a playlist shows up.

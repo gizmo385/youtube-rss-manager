@@ -10,10 +10,10 @@ from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from google.auth.exceptions import RefreshError
 from sqlalchemy import create_engine
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from youtube_subs_opml.web.db import Base, get_db
+from youtube_subs_opml.web.db import Base, get_db, make_session_factory
 from youtube_subs_opml.web.deps import get_current_user
 from youtube_subs_opml.web.models import Channel, Subscription, User, YoutubeAccount
 from youtube_subs_opml.web.routes import channels
@@ -34,7 +34,7 @@ def calls():
 def session_factory():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
-    TestingSession = sessionmaker(bind=engine)
+    TestingSession = make_session_factory(engine)
     with TestingSession() as s:
         s.add(User(id=1, oidc_sub="s1", email="e1"))
         s.commit()

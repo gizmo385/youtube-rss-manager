@@ -12,10 +12,10 @@ import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from youtube_subs_opml.web.db import Base, get_db
+from youtube_subs_opml.web.db import Base, get_db, make_session_factory
 from youtube_subs_opml.web.deps import get_current_user
 from youtube_subs_opml.web.models import (
     Category,
@@ -65,7 +65,7 @@ def _dl(seed, channel_id, vid, status, *, skip_reason=None, attempts=1, last_err
 def app_db():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
-    TestingSession = sessionmaker(bind=engine)
+    TestingSession = make_session_factory(engine)
 
     with TestingSession() as seed:
         seed.add(User(id=USER_ID, oidc_sub="s1", email="e1"))
@@ -218,7 +218,7 @@ def history_db():
     """A fresh session with 60 downloads across two channels and one category."""
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
-    Session = sessionmaker(bind=engine)
+    Session = make_session_factory(engine)
     with Session() as s:
         s.add(User(id=1, oidc_sub="s", email="e"))
         s.add(Channel(channel_id="UCa", title="Alpha"))

@@ -13,11 +13,11 @@ from xml.etree import ElementTree as ET
 
 import pytest
 from sqlalchemy import create_engine
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from youtube_subs_opml.downloader import naming, worker
-from youtube_subs_opml.web.db import Base
+from youtube_subs_opml.web.db import Base, make_session_factory
 from youtube_subs_opml.web.models import (
     Channel,
     Download,
@@ -35,7 +35,7 @@ PUB = datetime(2026, 3, 15, 9, 0, tzinfo=UTC)  # -> MMDD 315 -> E0315
 def db() -> Iterator[Session]:
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
-    session = sessionmaker(bind=engine)()
+    session = make_session_factory(engine)()
     session.add(User(id=1, oidc_sub="s1", email="u1@e"))
     session.add(Channel(channel_id=CHAN, title=CHAN_TITLE))
     session.commit()

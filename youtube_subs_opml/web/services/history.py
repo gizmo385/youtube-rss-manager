@@ -35,6 +35,7 @@ from sqlalchemy.orm import Session
 
 from ..config import Settings
 from ..models import Channel, Subscription, Video, VideoShort
+from .shorts import record_verdicts
 from .uploads_api import error_reason, fetch_uploads_page
 
 logger = logging.getLogger(__name__)
@@ -150,16 +151,9 @@ def _video_ids(items: list[dict]) -> list[str]:
 
 
 def _mark_shorts(db: Session, items: list[dict]) -> None:
-    ids = _video_ids(items)
-    if not ids:
-        return
-    known = {r.video_id: r for r in db.execute(select(VideoShort).where(VideoShort.video_id.in_(ids))).scalars()}
-    for video_id in ids:
-        row = known.get(video_id)
-        if row is None:
-            db.add(VideoShort(video_id=video_id, is_short=True))
-        else:
-            row.is_short = True
+    # Written straight away (not db.add), so _mark_the_rest_not_shorts sees
+    # them in the same transaction; see record_verdicts.
+    record_verdicts(db, dict.fromkeys(_video_ids(items), True), overwrite=True)
 
 
 def _mark_the_rest_not_shorts(db: Session, channel_id: str) -> None:
@@ -178,7 +172,7 @@ def _mark_the_rest_not_shorts(db: Session, channel_id: str) -> None:
         .scalars()
         .all()
     )
-    db.add_all(VideoShort(video_id=v, is_short=False) for v in unclassified)
+    record_verdicts(db, dict.fromkeys(unclassified, False), overwrite=False)
 
 
 def _store(db: Session, channel_id: str, items: list[dict]) -> int:

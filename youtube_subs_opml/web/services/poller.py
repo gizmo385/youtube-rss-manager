@@ -60,10 +60,11 @@ from youtube_subs_opml import metrics, nebula, playlists
 from youtube_subs_opml.opml import FEED_URL
 
 from ..config import get_settings
-from ..models import Channel, ChannelFeedCache, PlaylistVideo, Subscription, Video, VideoShort
+from ..models import Channel, ChannelFeedCache, PlaylistVideo, Subscription, Video
 from . import uploads_api
 from .archive import enqueue_pending
 from .feed_cache import store_feed
+from .shorts import record_verdicts
 
 logger = logging.getLogger(__name__)
 
@@ -232,16 +233,7 @@ def _mark_feed_shorts(db: Session, entries: list[_Entry]) -> None:
     channel pages can hide them without probing. Only ever marks a Short: a
     ``/watch`` link isn't taken as proof of a regular video, which is left to
     ``services.shorts`` to classify."""
-    ids = list(dict.fromkeys(e.video_id for e in entries if e.is_short))
-    if not ids:
-        return
-    known = {r.video_id: r for r in db.execute(select(VideoShort).where(VideoShort.video_id.in_(ids))).scalars()}
-    for video_id in ids:
-        row = known.get(video_id)
-        if row is None:
-            db.add(VideoShort(video_id=video_id, is_short=True))
-        else:
-            row.is_short = True
+    record_verdicts(db, {e.video_id: True for e in entries if e.is_short}, overwrite=True)
 
 
 def _parse_entries(xml_bytes: bytes) -> list[_Entry]:

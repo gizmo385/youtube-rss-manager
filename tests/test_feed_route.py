@@ -10,7 +10,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from youtube_subs_opml.web.db import Base, get_db
+from youtube_subs_opml.web.db import Base, get_db, make_session_factory
 from youtube_subs_opml.web.models import (
     Category,
     Channel,
@@ -67,7 +67,7 @@ def client(monkeypatch):
             )
         ],
     )
-    TestingSession = sessionmaker(bind=engine)
+    TestingSession = make_session_factory(engine)
 
     with TestingSession() as seed:
         user = User(id=1, oidc_sub="s", email="e", include_shorts=True, include_live=True)

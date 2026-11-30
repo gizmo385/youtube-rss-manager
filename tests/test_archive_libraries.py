@@ -14,12 +14,12 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from youtube_subs_opml.downloader import naming, worker
 from youtube_subs_opml.downloader.worker import backfill_audio, reconcile_links, run_prune
-from youtube_subs_opml.web.db import Base
+from youtube_subs_opml.web.db import Base, make_session_factory
 from youtube_subs_opml.web.models import (
     Category,
     Channel,
@@ -54,7 +54,7 @@ def db() -> Iterator[Session]:
         poolclass=StaticPool,
     )
     Base.metadata.create_all(engine)
-    session = sessionmaker(bind=engine)()
+    session = make_session_factory(engine)()
     session.add(Channel(channel_id=CHAN, title=CHAN_TITLE))
     session.commit()
     try:
@@ -982,6 +982,7 @@ def test_enqueue_includes_podcast_only_videos(db):
     ids = add_videos(db, 2)
 
     assert enqueue_pending(db) == 2  # audio-only channel still enqueues
+    db.commit()  # the caller's job, as in the poller
     assert {d.video_id for d in db.query(Download).all()} == set(ids)
 
 
