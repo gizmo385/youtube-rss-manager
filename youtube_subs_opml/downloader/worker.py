@@ -30,13 +30,12 @@ from types import FrameType
 from xml.etree import ElementTree as ET
 
 import httpx
-from opentelemetry.trace import StatusCode
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import metrics, playlists
 from ..logs import configure_logging
-from ..tracing import tracer
+from ..tracing import record_failure, tracer
 from ..web.config import get_settings
 from ..web.db import get_session_factory
 from ..web.models import Channel, Download, DownloadLink, Video, VideoShort
@@ -1117,16 +1116,19 @@ def run_forever() -> None:
 
         if not renumbered:
             db = session_factory()
-            try:
-                renumber_episodes(db, media_root)
-                # Heals archives migrated by an earlier renumber that left
-                # audio_path pointing at the pre-rename name.
-                repair_audio_paths(db)
-            except Exception:
-                logger.exception("Episode renumber pass failed")
-                db.rollback()
-            finally:
-                db.close()
+            # Its own root span, so a failure here shows as a failed trace
+            # and its log carries a trace id like the iterations' do.
+            with tracer.start_as_current_span("renumber episodes"):
+                try:
+                    renumber_episodes(db, media_root)
+                    # Heals archives migrated by an earlier renumber that left
+                    # audio_path pointing at the pre-rename name.
+                    repair_audio_paths(db)
+                except Exception:  # noqa: BLE001  (record_failure logs it)
+                    record_failure(logger, "Episode renumber pass failed")
+                    db.rollback()
+                finally:
+                    db.close()
             renumbered = True
 
         db = session_factory()
@@ -1173,10 +1175,8 @@ def run_forever() -> None:
                     # idle pass.
                     reconcile_links(db, media_root)
                     processed = True
-            except Exception as exc:
-                logger.exception("Worker iteration failed")
-                span.record_exception(exc)
-                span.set_status(StatusCode.ERROR)
+            except Exception:  # noqa: BLE001  (record_failure logs it)
+                record_failure(logger, "Worker iteration failed")
                 db.rollback()
                 back_off = True
             finally:

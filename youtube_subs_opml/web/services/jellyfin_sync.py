@@ -36,6 +36,7 @@ from collections import defaultdict
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ...tracing import record_failure
 from ..models import (
     Category,
     CategoryPlaylist,
@@ -271,6 +272,6 @@ def sync_all(db: Session) -> None:
                 api_key=decrypt_token(account.api_key_encrypted),
             )
             sync_user(db, account.user_id, account.jellyfin_user_id, client)
-        except Exception:
-            logger.exception("Jellyfin sync failed for user %s", account.user_id)
+        except Exception:  # noqa: BLE001  (record_failure logs it)
+            record_failure(logger, "Jellyfin sync failed for user %s", account.user_id)
             db.rollback()

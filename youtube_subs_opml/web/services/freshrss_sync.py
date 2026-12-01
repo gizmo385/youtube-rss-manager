@@ -33,6 +33,7 @@ from sqlalchemy.orm import Session
 
 from youtube_subs_opml import nebula
 
+from ...tracing import record_failure
 from ..models import DownloadLink, FreshRssAccount, FreshRssItem, OpmlToken, WatchedVideo
 from .crypto import decrypt_token
 from .freshrss import READ, READING_LIST, FreshRssClient
@@ -227,8 +228,8 @@ def sync_all(db: Session) -> None:
     for account in db.execute(select(FreshRssAccount)).scalars().all():
         try:
             sync_user(db, account.user_id, client_for(account))
-        except Exception:
-            logger.exception("FreshRSS sync failed for user %s", account.user_id)
+        except Exception:  # noqa: BLE001  (record_failure logs it)
+            record_failure(logger, "FreshRSS sync failed for user %s", account.user_id)
             db.rollback()
 
 

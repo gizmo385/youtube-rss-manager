@@ -58,6 +58,7 @@ from sqlalchemy.orm import Session
 
 from youtube_subs_opml import metrics, nebula, playlists
 from youtube_subs_opml.opml import FEED_URL
+from youtube_subs_opml.tracing import record_failure
 
 from ..config import get_settings
 from ..models import Channel, ChannelFeedCache, PlaylistVideo, Subscription, Video
@@ -525,8 +526,8 @@ def _poll_one(channel_id: str, db: Session, client: httpx.Client) -> int:
         new = poll_channel(channel_id, db, client)
         db.commit()
         return new
-    except Exception:
-        logger.exception("Poll failed for channel %s", channel_id)
+    except Exception:  # noqa: BLE001  (record_failure logs it)
+        record_failure(logger, "Poll failed for channel %s", channel_id)
         db.rollback()
         return 0
 
@@ -584,8 +585,8 @@ def warm_uncached_channels(db: Session) -> int:
         try:
             enqueue_pending(db)
             db.commit()
-        except Exception:
-            logger.exception("Enqueue failed")
+        except Exception:  # noqa: BLE001  (record_failure logs it)
+            record_failure(logger, "Enqueue failed")
             db.rollback()
 
     logger.info("Warmed %d new channels, %d new videos", len(attempted), total)
@@ -640,8 +641,8 @@ def poll_all_channels(db: Session) -> int:
     try:
         enqueue_pending(db)
         db.commit()
-    except Exception:
-        logger.exception("Enqueue failed")
+    except Exception:  # noqa: BLE001  (record_failure logs it)
+        record_failure(logger, "Enqueue failed")
         db.rollback()
 
     logger.info(
