@@ -70,3 +70,24 @@ def test_record_failure_marks_the_span_failed():
     assert span.status.status_code is StatusCode.ERROR
     assert span.status.description == "History backfill failed"
     assert [e.name for e in span.events] == ["exception"]
+
+
+def test_a_failed_channel_poll_marks_the_sweep_failed(monkeypatch):
+    # _poll_one carries on past a channel that blows up; the sweep's span
+    # must still say something went wrong.
+    from unittest.mock import MagicMock
+
+    from youtube_subs_opml.web.services import poller
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("bad feed")
+
+    monkeypatch.setattr(poller, "poll_channel", boom)
+    _exporter.clear()
+    db = MagicMock()
+    with _tracer.start_as_current_span("job poll_videos"):
+        assert poller._poll_one("UCx", db, MagicMock()) == 0
+    (span,) = _exporter.get_finished_spans()
+    assert span.status.status_code is StatusCode.ERROR
+    assert span.status.description == "Poll failed for channel UCx"
+    db.rollback.assert_called_once()
