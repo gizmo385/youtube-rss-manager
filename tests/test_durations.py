@@ -8,11 +8,10 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from youtube_subs_opml.web.config import Settings
-from youtube_subs_opml.web.db import Base
+from youtube_subs_opml.web.db import Base, make_session_factory
 from youtube_subs_opml.web.models import Channel, Video
 from youtube_subs_opml.web.services import durations
 
@@ -33,7 +32,7 @@ def _fresh_state():
 def db():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
-    session = sessionmaker(bind=engine)()
+    session = make_session_factory(engine)()
     session.add(Channel(channel_id=CID, title="A"))
     session.commit()
     try:

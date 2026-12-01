@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from apscheduler.schedulers.background import BackgroundScheduler
 from sqlalchemy import select
 
-from ...tracing import tracer
+from ...tracing import record_failure, tracer
 from ..config import get_settings
 from ..db import get_session_factory
 from ..models import YoutubeAccount
@@ -34,8 +34,8 @@ def sync_all_accounts() -> None:
                     account.channel_title,
                     count,
                 )
-            except Exception:
-                logger.exception("Sync failed for account %s", account.id)
+            except Exception:  # noqa: BLE001  (record_failure logs it)
+                record_failure(logger, "Sync failed for account %s", account.id)
                 db.rollback()
     finally:
         db.close()
@@ -55,16 +55,16 @@ def poll_videos() -> None:
     db = get_session_factory()()
     try:
         poll_all_channels(db)
-    except Exception:
-        logger.exception("Video poll failed")
+    except Exception:  # noqa: BLE001  (record_failure logs it)
+        record_failure(logger, "Video poll failed")
         db.rollback()
     # Then classify what's new, so the Watch tab can hide Shorts the feed
     # didn't mark as such. A separate step: a failed poll still leaves earlier
     # uploads to classify.
     try:
         classify_recent(db, since=datetime.now(UTC) - WINDOW)
-    except Exception:
-        logger.exception("Shorts classification failed")
+    except Exception:  # noqa: BLE001  (record_failure logs it)
+        record_failure(logger, "Shorts classification failed")
         db.rollback()
     # And look up the length of what's new (and some of the backlog), which
     # the feed doesn't carry.
@@ -75,8 +75,8 @@ def poll_videos() -> None:
 
         with httpx.Client(timeout=30.0) as client:
             fill_durations(db, get_settings(), client)
-    except Exception:
-        logger.exception("Video length lookup failed")
+    except Exception:  # noqa: BLE001  (record_failure logs it)
+        record_failure(logger, "Video length lookup failed")
         db.rollback()
     finally:
         db.close()
@@ -93,8 +93,8 @@ def backfill_history() -> None:
     try:
         with httpx.Client(timeout=30.0) as client:
             history.backfill_history(db, get_settings(), client)
-    except Exception:
-        logger.exception("History backfill failed")
+    except Exception:  # noqa: BLE001  (record_failure logs it)
+        record_failure(logger, "History backfill failed")
         db.rollback()
     finally:
         db.close()
@@ -112,8 +112,8 @@ def sync_jellyfin() -> None:
     db = get_session_factory()()
     try:
         sync_all(db)
-    except Exception:
-        logger.exception("Jellyfin sync failed")
+    except Exception:  # noqa: BLE001  (record_failure logs it)
+        record_failure(logger, "Jellyfin sync failed")
         db.rollback()
     finally:
         db.close()
@@ -131,8 +131,8 @@ def sync_freshrss(user_id: int | None = None) -> None:
             sync_all(db)
         else:
             sync_one(db, user_id)
-    except Exception:
-        logger.exception("FreshRSS sync failed")
+    except Exception:  # noqa: BLE001  (record_failure logs it)
+        record_failure(logger, "FreshRSS sync failed")
         db.rollback()
     finally:
         db.close()
@@ -229,8 +229,8 @@ def warm_new_channels() -> None:
     db = get_session_factory()()
     try:
         warm_uncached_channels(db)
-    except Exception:
-        logger.exception("Warming new channels failed")
+    except Exception:  # noqa: BLE001  (record_failure logs it)
+        record_failure(logger, "Warming new channels failed")
         db.rollback()
     finally:
         db.close()

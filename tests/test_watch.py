@@ -10,10 +10,10 @@ import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, delete, select
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from youtube_subs_opml.web.db import Base, get_db
+from youtube_subs_opml.web.db import Base, get_db, make_session_factory
 from youtube_subs_opml.web.deps import get_current_user
 from youtube_subs_opml.web.models import (
     Category,
@@ -49,7 +49,7 @@ NEBULA_FEED = b"""<?xml version="1.0" encoding="utf-8"?>
 def sessionmaker_():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
-    TestingSession = sessionmaker(bind=engine)
+    TestingSession = make_session_factory(engine)
     with TestingSession() as s:
         s.add(User(id=1, oidc_sub="s1", email="e1", include_shorts=False))
         s.add(User(id=2, oidc_sub="s2", email="e2"))

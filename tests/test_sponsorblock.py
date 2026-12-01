@@ -10,11 +10,10 @@ import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from youtube_subs_opml.downloader import ytdlp
-from youtube_subs_opml.web.db import Base, get_db
+from youtube_subs_opml.web.db import Base, get_db, make_session_factory
 from youtube_subs_opml.web.deps import get_current_user
 from youtube_subs_opml.web.models import Category, Channel, ChannelCategory, Subscription, User, Video
 from youtube_subs_opml.web.routes import watch
@@ -28,7 +27,7 @@ VID = "dQw4w9WgXcQ"
 def sm():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
-    Session_ = sessionmaker(bind=engine)
+    Session_ = make_session_factory(engine)
     with Session_() as s:
         s.add_all([User(id=1, oidc_sub="s1", email="e1"), User(id=2, oidc_sub="s2", email="e2")])
         s.add(Channel(channel_id="UCa", title="Alpha"))

@@ -35,9 +35,18 @@ def init_local_schema() -> None:
     Base.metadata.create_all(get_engine())
 
 
+def make_session_factory(engine: Engine) -> sessionmaker[Session]:
+    """Sessions as the app, scheduler and downloader use them. Tests build
+    theirs here too: autoflush off means a query doesn't see rows still
+    pending in the session, and a test session that autoflushed would hide
+    bugs that depend on it (as it did a backfill that inserted the same
+    ``video_shorts`` row twice in one commit)."""
+    return sessionmaker(bind=engine, autoflush=False, autocommit=False)
+
+
 @lru_cache(maxsize=1)
 def get_session_factory() -> sessionmaker[Session]:
-    return sessionmaker(bind=get_engine(), autoflush=False, autocommit=False)
+    return make_session_factory(get_engine())
 
 
 def get_db() -> Iterator[Session]:

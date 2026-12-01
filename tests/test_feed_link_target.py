@@ -11,10 +11,9 @@ from xml.etree import ElementTree as ET
 
 import pytest
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from youtube_subs_opml.web.db import Base
+from youtube_subs_opml.web.db import Base, make_session_factory
 from youtube_subs_opml.web.models import Download, DownloadLink, User, Video
 from youtube_subs_opml.web.routes import feed
 
@@ -34,7 +33,7 @@ def db():
         engine,
         tables=[Base.metadata.tables[t.__tablename__] for t in (User, Video, Download, DownloadLink)],
     )
-    session = sessionmaker(bind=engine)()
+    session = make_session_factory(engine)()
     session.add(User(id=1, oidc_sub="s", email="e"))
     session.commit()
     try:

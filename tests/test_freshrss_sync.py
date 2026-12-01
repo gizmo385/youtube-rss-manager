@@ -10,10 +10,10 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 from sqlalchemy import create_engine, select
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from youtube_subs_opml.web.db import Base
+from youtube_subs_opml.web.db import Base, make_session_factory
 from youtube_subs_opml.web.models import (
     DownloadLink,
     FreshRssAccount,
@@ -43,7 +43,7 @@ def _id(hours_ago: float) -> int:
 def db() -> Iterator[Session]:
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
-    session = sessionmaker(bind=engine)()
+    session = make_session_factory(engine)()
     session.add(User(id=USER, oidc_sub="s", email="e"))
     session.commit()
     session.add(OpmlToken(user_id=USER, token=TOKEN))

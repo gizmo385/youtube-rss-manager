@@ -20,7 +20,6 @@ months.
 from __future__ import annotations
 
 import logging
-import os
 import random
 import re
 import signal
@@ -36,6 +35,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import metrics, playlists
+from ..logs import configure_logging
 from ..tracing import tracer
 from ..web.config import get_settings
 from ..web.db import get_session_factory
@@ -1082,10 +1082,7 @@ def _record_download(row: Download, seconds: float) -> str:
 def run_forever() -> None:
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
-    logging.basicConfig(
-        level=os.environ.get("LOG_LEVEL", "INFO"),
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
+    configure_logging()
     settings = get_settings()
     session_factory = get_session_factory()
     media_root = settings.media_root

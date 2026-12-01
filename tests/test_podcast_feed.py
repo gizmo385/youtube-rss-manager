@@ -13,10 +13,9 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from youtube_subs_opml.web.db import Base, get_db
+from youtube_subs_opml.web.db import Base, get_db, make_session_factory
 from youtube_subs_opml.web.models import (
     AudioCut,
     Category,
@@ -79,7 +78,7 @@ def client(audio_file):
             )
         ],
     )
-    TestingSession = sessionmaker(bind=engine)
+    TestingSession = make_session_factory(engine)
     client_sessions.append(TestingSession)
 
     with TestingSession() as seed:

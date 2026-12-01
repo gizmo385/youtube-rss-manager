@@ -8,11 +8,10 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from youtube_subs_opml.web.config import Settings
-from youtube_subs_opml.web.db import Base
+from youtube_subs_opml.web.db import Base, make_session_factory
 from youtube_subs_opml.web.models import Channel, Download, Subscription, User, Video, VideoShort
 from youtube_subs_opml.web.services import history
 from youtube_subs_opml.web.services.archive import enqueue_pending
@@ -34,7 +33,9 @@ def _fresh_budget():
 def db():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
-    session = sessionmaker(bind=engine)()
+    # autoflush off, as in production (web.db): with it on, a query would
+    # flush pending rows that production's wouldn't see.
+    session = make_session_factory(engine)()
     session.add(User(id=1, oidc_sub="s", email="e"))
     session.add_all([Channel(channel_id=CID, title="A"), Channel(channel_id=CID2, title="B")])
     session.add(Channel(channel_id="nebula:x", title="N", platform="nebula"))
@@ -155,6 +156,21 @@ def test_shorts_playlist_classifies_what_the_backfill_found(db):
         history.backfill_history(db, _settings(), client)
     verdicts = dict(db.execute(select(VideoShort.video_id, VideoShort.is_short)).all())
     assert verdicts == {"short1": True, "wrong": True, "long1": False, "long2": False}
+
+
+def test_shorts_on_the_last_page_are_not_also_marked_not_shorts(db):
+    # The last Shorts page is recorded and the rest marked not Shorts in one
+    # transaction: the second step must see the first's rows, or a backfilled
+    # Short gets both verdicts and the insert hits the primary key.
+    api = Api(
+        {CID: [[_item("short1", 5), _item("long1", 6)]]},
+        shorts={CID: [[_item("short1", 5), _item("short1", 5)]]},  # listed twice, too
+    )
+    with api.client() as client:
+        history.backfill_history(db, _settings(), client)
+    verdicts = dict(db.execute(select(VideoShort.video_id, VideoShort.is_short)).all())
+    assert verdicts == {"short1": True, "long1": False}
+    assert db.get_one(Channel, CID).shorts_backfilled_at is not None
 
 
 def test_channels_done_before_the_shorts_pass_get_it(db):

@@ -5,6 +5,7 @@ from datetime import datetime
 
 import httpx
 from sqlalchemy import select, union
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session
 
 from ..models import Category, ChannelCategory, PlaylistVideo, Subscription, User, Video, VideoShort
@@ -30,6 +31,30 @@ def resolve_include_shorts(
     if cat_pref is not None:
         return cat_pref
     return user_pref
+
+
+def record_verdicts(db: Session, verdicts: dict[str, bool], *, overwrite: bool) -> None:
+    """Write ``{video_id: is_short}`` to ``video_shorts`` straight away, as an
+    upsert: ``overwrite`` replaces an existing verdict, otherwise it's kept.
+
+    Not ``db.add``: sessions here don't autoflush, so pending rows are
+    invisible to later queries in the same transaction (one step marking a
+    video a Short and the next marking it not would both insert it), and the
+    poller, the feed proxy and the downloader all record verdicts in their own
+    sessions, so a row can appear between reading and inserting. Either way
+    a plain insert fails on the primary key and takes the transaction with it.
+    """
+    if not verdicts:
+        return
+    dialect = db.get_bind().dialect.name
+    insert = {"postgresql": postgresql.insert, "sqlite": sqlite.insert}[dialect]
+    rows = [{"video_id": vid, "is_short": is_short} for vid, is_short in verdicts.items()]
+    stmt = insert(VideoShort).values(rows)
+    if overwrite:
+        stmt = stmt.on_conflict_do_update(index_elements=["video_id"], set_={"is_short": stmt.excluded.is_short})
+    else:
+        stmt = stmt.on_conflict_do_nothing(index_elements=["video_id"])
+    db.execute(stmt)
 
 
 def _probe_is_short(video_id: str, client: httpx.Client) -> bool | None:
@@ -69,16 +94,18 @@ def classify_videos(video_ids: list[str], db: Session) -> dict[str, bool]:
     rows = db.execute(select(VideoShort).where(VideoShort.video_id.in_(video_ids))).scalars().all()
     result: dict[str, bool] = {row.video_id: row.is_short for row in rows}
 
-    missing = [vid for vid in video_ids if vid not in result]
+    missing = [vid for vid in dict.fromkeys(video_ids) if vid not in result]
     if missing:
+        found: dict[str, bool] = {}
         with httpx.Client(headers={"User-Agent": _USER_AGENT}) as client:
             for vid in missing:
                 verdict = _probe_is_short(vid, client)
-                if verdict is None:
-                    continue
-                db.add(VideoShort(video_id=vid, is_short=verdict))
-                result[vid] = verdict
+                if verdict is not None:
+                    found[vid] = verdict
+        # Keeps a verdict recorded meanwhile (by the poller's feed links, say).
+        record_verdicts(db, found, overwrite=False)
         db.commit()
+        result.update(found)
 
     return result
 

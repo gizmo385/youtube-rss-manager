@@ -8,11 +8,10 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from youtube_subs_opml.opml import FEED_URL
-from youtube_subs_opml.web.db import Base
+from youtube_subs_opml.web.db import Base, make_session_factory
 from youtube_subs_opml.web.models import Channel, ChannelFeedCache, PlaylistVideo, Subscription, Video, VideoShort
 from youtube_subs_opml.web.services import poller, uploads_api
 
@@ -51,7 +50,7 @@ def db():
             for t in (Channel, Video, Subscription, ChannelFeedCache, VideoShort, PlaylistVideo)
         ],
     )
-    session = sessionmaker(bind=engine)()
+    session = make_session_factory(engine)()
     try:
         yield session
     finally:
@@ -90,6 +89,7 @@ def test_retries_transient_then_succeeds(db, monkeypatch):
     monkeypatch.setattr(poller, "_new_client", lambda: fake)
 
     new = poller.poll_channel("UCchannel00000000000001", db)
+    db.commit()  # the caller's job, as in poll_all_channels
 
     assert new == 1  # recovered on retry and parsed the entry
     assert len(fake.calls) == 2

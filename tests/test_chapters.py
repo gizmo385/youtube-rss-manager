@@ -11,11 +11,10 @@ import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from youtube_subs_opml.downloader import ytdlp
-from youtube_subs_opml.web.db import Base, get_db
+from youtube_subs_opml.web.db import Base, get_db, make_session_factory
 from youtube_subs_opml.web.deps import get_current_user
 from youtube_subs_opml.web.models import Channel, User, Video
 from youtube_subs_opml.web.routes import watch
@@ -121,7 +120,7 @@ def test_download_embeds_youtubes_chapters(tmp_path, monkeypatch):
 def sm():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
-    Session_ = sessionmaker(bind=engine)
+    Session_ = make_session_factory(engine)
     with Session_() as s:
         s.add(User(id=1, oidc_sub="s1", email="e1"))
         s.add(Channel(channel_id="UCa", title="Alpha"))
@@ -200,7 +199,7 @@ def test_poller_saves_and_updates_the_description(monkeypatch):
 
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
-    db = sessionmaker(bind=engine)()
+    db = make_session_factory(engine)()
     cid = "UCchannel00000000000001"
     responses = [_feed("First draft"), _feed("0:00 a\n1:00 b\n2:00 c")]
 
@@ -241,7 +240,7 @@ def test_recheck_probes_videos_archived_before_youtube_had_chapters(monkeypatch)
     now = datetime(2026, 11, 24, 12, tzinfo=UTC)
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
-    Session_ = sessionmaker(bind=engine)
+    Session_ = make_session_factory(engine)
 
     def video(vid, age, checked_after=timedelta(minutes=5), **kw):
         published = now - age

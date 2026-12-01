@@ -13,11 +13,11 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from youtube_subs_opml.downloader import sponsor_cuts
-from youtube_subs_opml.web.db import Base
+from youtube_subs_opml.web.db import Base, make_session_factory
 from youtube_subs_opml.web.models import (
     AudioCut,
     Category,
@@ -40,7 +40,7 @@ NOW = datetime(2026, 10, 20, 12, tzinfo=UTC)
 def db(tmp_path) -> Iterator[Session]:
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
-    session = sessionmaker(bind=engine)()
+    session = make_session_factory(engine)()
     session.add(Channel(channel_id=CHAN, title="Chan"))
     session.add(
         User(
