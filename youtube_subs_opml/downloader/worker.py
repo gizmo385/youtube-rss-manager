@@ -1170,18 +1170,29 @@ def run_forever() -> None:
                     # opted in and cut SponsorBlock segments from it, and prune
                     # anything no user retains (including those
                     # freshly-identified Shorts).
-                    backfill_shorts(db)
+                    #
+                    # Each step gets its own span, so a trace shows which one
+                    # its SQL and HTTP calls belong to.
+                    with tracer.start_as_current_span("backfill_shorts"):
+                        backfill_shorts(db)
                     # Pick up chapters YouTube added after a video was archived.
-                    recheck_chapters(db)
-                    reconcile_links(db, media_root)
-                    backfill_audio(db, settings)
-                    sponsor_cuts.refresh_audio_cuts(db, media_root)
+                    with tracer.start_as_current_span("recheck_chapters"):
+                        recheck_chapters(db)
+                    with tracer.start_as_current_span("reconcile_links"):
+                        reconcile_links(db, media_root)
+                    with tracer.start_as_current_span("backfill_audio"):
+                        backfill_audio(db, settings)
+                    with tracer.start_as_current_span("refresh_audio_cuts"):
+                        sponsor_cuts.refresh_audio_cuts(db, media_root)
                     # Give channels their avatars/banners, then materialise
                     # series/season posters into each user's library so Jellyfin
                     # views don't blend together.
-                    backfill_channel_art(db)
-                    sync_library_art(db, media_root)
-                    run_prune(db)
+                    with tracer.start_as_current_span("backfill_channel_art"):
+                        backfill_channel_art(db)
+                    with tracer.start_as_current_span("sync_library_art"):
+                        sync_library_art(db, media_root)
+                    with tracer.start_as_current_span("run_prune"):
+                        run_prune(db)
                     back_off = True
                 else:
                     span.update_name("download")

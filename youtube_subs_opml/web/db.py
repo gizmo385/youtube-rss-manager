@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from functools import lru_cache
 
@@ -8,6 +9,8 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from .config import get_settings
+
+logger = logging.getLogger(__name__)
 
 
 class Base(DeclarativeBase):
@@ -21,7 +24,33 @@ def get_engine() -> Engine:
     if url.startswith("sqlite"):
         # uvicorn serves sync routes across a threadpool.
         connect_args["check_same_thread"] = False
-    return create_engine(url, pool_pre_ping=True, connect_args=connect_args)
+    engine = create_engine(url, pool_pre_ping=True, connect_args=connect_args)
+    instrument_engine(engine)
+    return engine
+
+
+def instrument_engine(engine: Engine) -> None:
+    """Trace ``engine``'s SQL as child spans of whatever span is current.
+
+    ``opentelemetry-instrument`` would do this itself, but its SQLAlchemy
+    instrumentation declares ``sqlalchemy < 2.1`` and auto-instrumentation
+    silently skips a package outside that range, so no SQL spans reached
+    SigNoz after the upgrade to 2.1. Instrumenting the engine directly skips
+    that check; the cursor-execute events it hooks haven't changed. Once a
+    release covers 2.1 and the auto pass instruments first, this call is a
+    no-op (the instrumentor is a singleton). Without a tracer provider
+    configured, the spans are no-ops.
+    """
+    try:
+        from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
+    except ImportError:  # local installs without the OTel extras
+        return
+    try:
+        # Needs greenlet (the sqlalchemy[asyncio] extra): it patches
+        # create_async_engine too, which imports sqlalchemy.ext.asyncio.
+        SQLAlchemyInstrumentor().instrument(engine=engine, skip_dep_check=True)
+    except Exception:  # tracing must never stop the app starting
+        logger.warning("SQL tracing unavailable", exc_info=True)
 
 
 def init_local_schema() -> None:
