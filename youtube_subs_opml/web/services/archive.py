@@ -139,20 +139,25 @@ class _CategoryPrefs:
     podcast_sponsorblock: str | None = None
 
 
-def _category_prefs(db: Session, user_id: int, channel_id: str) -> _CategoryPrefs:
-    """Most permissive preference across every category this channel is in."""
-    categories = (
-        db.execute(
-            select(Category)
-            .join(ChannelCategory, ChannelCategory.category_id == Category.id)
-            .where(
-                ChannelCategory.user_id == user_id,
-                ChannelCategory.channel_id == channel_id,
-            )
+def _all_category_prefs(db: Session) -> dict[tuple[int, str], _CategoryPrefs]:
+    """``_category_prefs`` for every (user, channel) placed in a category, in
+    one query. A pair missing here is in no category: ``_CategoryPrefs()``.
+
+    The callers resolve every subscription on each worker pass, several times
+    over, so a query per subscription added up to over a thousand a pass.
+    """
+    by_pair: dict[tuple[int, str], list[Category]] = defaultdict(list)
+    for user_id, channel_id, category in db.execute(
+        select(ChannelCategory.user_id, ChannelCategory.channel_id, Category).join(
+            Category, Category.id == ChannelCategory.category_id
         )
-        .scalars()
-        .all()
-    )
+    ).tuples():
+        by_pair[(user_id, channel_id)].append(category)
+    return {pair: _category_prefs(categories) for pair, categories in by_pair.items()}
+
+
+def _category_prefs(categories: list[Category]) -> _CategoryPrefs:
+    """Most permissive preference across ``categories``, the ones a channel is in."""
     if not categories:
         return _CategoryPrefs()
 
@@ -222,6 +227,7 @@ def channel_intents(db: Session) -> dict[str, ChannelIntent]:
     subs = _archivable_subscriptions(db)
 
     users = {u.id: u for u in db.execute(select(User)).scalars().all()}
+    prefs = _all_category_prefs(db)
     intents: dict[str, ChannelIntent] = {}
 
     for sub, _ in subs:
@@ -229,7 +235,7 @@ def channel_intents(db: Session) -> dict[str, ChannelIntent]:
         if user is None:
             continue
 
-        cat = _category_prefs(db, sub.user_id, sub.channel_id)
+        cat = prefs.get((sub.user_id, sub.channel_id), _CategoryPrefs())
 
         download = resolve(sub.download_enabled, cat.download, user.download_enabled)
         keep = resolve(sub.keep_last_n, cat.keep, user.keep_last_n)
@@ -315,6 +321,7 @@ def _retained_sources(db: Session, *, podcast: bool) -> dict[int, dict[str, str]
     """
     subs = _archivable_subscriptions(db)
     users = {u.id: u for u in db.execute(select(User)).scalars().all()}
+    prefs = _all_category_prefs(db)
 
     found: dict[int, dict[str, list[tuple[str, str]]]] = defaultdict(lambda: defaultdict(list))
     for sub, platform in subs:
@@ -322,7 +329,7 @@ def _retained_sources(db: Session, *, podcast: bool) -> dict[int, dict[str, str]
         if user is None:
             continue
 
-        cat = _category_prefs(db, sub.user_id, sub.channel_id)
+        cat = prefs.get((sub.user_id, sub.channel_id), _CategoryPrefs())
         if podcast:
             wanted = resolve(sub.generate_podcast, cat.podcast, user.generate_podcast)
             keep = _audio_keep(sub, cat, user)
@@ -436,13 +443,14 @@ def wanted_audio_cuts(db: Session) -> dict[str, set[str]]:
     if not retained:
         return {}
     users = {u.id: u for u in db.execute(select(User)).scalars().all()}
+    prefs = _all_category_prefs(db)
 
     cut_sources: dict[tuple[int, str], str] = {}  # (user, channel or playlist) -> kinds
     for sub, _ in _archivable_subscriptions(db):
         user = users.get(sub.user_id)
         if user is None or sub.user_id not in retained:
             continue
-        cat = _category_prefs(db, sub.user_id, sub.channel_id)
+        cat = prefs.get((sub.user_id, sub.channel_id), _CategoryPrefs())
         mode = resolve(sub.podcast_sponsorblock, cat.podcast_sponsorblock, user.podcast_sponsorblock)
         kinds = ",".join(channel_categories(user, sub, podcast=True))
         if mode == "remove" and kinds:

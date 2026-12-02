@@ -485,7 +485,6 @@ def reconcile_links(db: Session, media_root: str) -> tuple[int, int]:
         for d in db.execute(select(Download).where(Download.status == "complete")).scalars().all()
         if d.file_path
     }
-    videos = {v.video_id: v for v in db.execute(select(Video)).scalars().all()}
     channels = {c.channel_id: c for c in db.execute(select(Channel)).scalars().all()}
     existing = {(link.user_id, link.video_id): link for link in db.execute(select(DownloadLink)).scalars().all()}
 
@@ -496,20 +495,34 @@ def reconcile_links(db: Session, media_root: str) -> tuple[int, int]:
         for vid, source_id in by_video.items()
         if vid in completed
     }
+    missing = set(wanted) - set(existing)
+    # Publish dates for just the videos being linked (usually none): this runs
+    # every idle pass and after every download, and the table holds every
+    # backfilled upload too.
+    published = (
+        dict(
+            db.execute(
+                select(Video.video_id, Video.published_at).where(Video.video_id.in_({vid for _, vid in missing}))
+            )
+            .tuples()
+            .all()
+        )
+        if missing
+        else {}
+    )
 
     created = removed = 0
 
     # Add missing links.
-    for user_id, vid in set(wanted) - set(existing):
+    for user_id, vid in missing:
         download = completed[vid]
-        video = videos.get(vid)
         series = channels.get(wanted[(user_id, vid)])
         series_title = series.title if series else wanted[(user_id, vid)]
         src_mkv = _required_path(download.file_path)
         if not src_mkv.exists():
             logger.warning("Canonical file missing, skipping link: %s", src_mkv)
             continue
-        user_dir = naming.user_episode_dir(media_root, user_id, series_title, video.published_at if video else None)
+        user_dir = naming.user_episode_dir(media_root, user_id, series_title, published.get(vid))
         try:
             for src in naming.episode_files(src_mkv):
                 naming.hardlink(src, user_dir / src.name)
@@ -853,19 +866,24 @@ def backfill_shorts(db: Session, *, limit: int = 15) -> int:
     if not excluded:
         return 0
 
-    classified = set(db.execute(select(VideoShort.video_id)).scalars().all())
-    vs = video_sources()
-    candidates = (
+    # Completed downloads with no verdict yet, then the ones among them in an
+    # excluding channel or playlist. Both lookups go by video id: verdicts and
+    # video sources cover every backfilled upload, far more than were ever
+    # downloaded, so reading them whole each idle pass is what not to do.
+    unclassified = (
         db.execute(
-            select(Download.video_id)
-            .join(vs, vs.c.video_id == Download.video_id)
-            .where(Download.status == "complete", vs.c.source_id.in_(excluded))
-            .distinct()
+            select(Download.video_id).where(
+                Download.status == "complete",
+                ~select(VideoShort.video_id).where(VideoShort.video_id == Download.video_id).exists(),
+            )
         )
         .scalars()
         .all()
     )
-    todo = [v for v in candidates if v not in classified][:limit]
+    if not unclassified:
+        return 0
+    sources = sources_of(db, unclassified)
+    todo = sorted(v for v in unclassified if sources[v] & excluded)[:limit]
     if not todo:
         return 0
 
@@ -988,16 +1006,20 @@ def sync_library_art(db: Session, media_root: str) -> int:
     hardlinks created this pass.
     """
     channels = {c.channel_id: c for c in db.execute(select(Channel)).scalars().all()}
-    videos = {v.video_id: v for v in db.execute(select(Video)).scalars().all()}
     links = [link for link in db.execute(select(DownloadLink)).scalars().all() if link.link_path]
-    sources = sources_of(db, {link.video_id for link in links})
+    linked_ids = {link.video_id for link in links}
+    sources = sources_of(db, linked_ids)
+    # Just the linked videos' uploaders, not the whole (backfilled) table.
+    uploaders = dict(
+        db.execute(select(Video.video_id, Video.channel_id).where(Video.video_id.in_(linked_ids))).tuples().all()
+    )
 
     def series_for(link: DownloadLink) -> Channel | None:
         """The channel or playlist whose series folder ``link`` is in — by the
         folder's name, since that's what ``reconcile_links`` named it after."""
         folder = _required_path(link.link_path).parent.parent.name
-        video = videos.get(link.video_id)
-        uploader = channels.get(video.channel_id) if video else None
+        uploader_id = uploaders.get(link.video_id)
+        uploader = channels.get(uploader_id) if uploader_id else None
         named = (channels.get(cid) for cid in sorted(sources.get(link.video_id, ())))
         # Failing a match, its channel: one renamed since keeps its old folder.
         series = next((ch for ch in named if ch is not None and naming.sanitize(ch.title) == folder), uploader)

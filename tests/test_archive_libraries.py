@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -178,6 +178,47 @@ def test_subscription_overrides_category(db):
     add_videos(db, 3)
 
     assert user_retained_video_ids(db) == {}  # subscription wins → off
+
+
+def test_category_applies_only_to_its_own_user(db):
+    # Both follow the channel; only user 2 has it in a downloading category.
+    add_user(db, 1, download_enabled=False)
+    add_user(db, 2, download_enabled=False, keep_last_n=0)
+    add_sub(db, 1)
+    add_sub(db, 2)
+    db.add(Category(id=10, user_id=2, name="Keep", slug="keep", download_enabled=True))
+    db.add(ChannelCategory(user_id=2, channel_id=CHAN, category_id=10))
+    db.commit()
+    ids = add_videos(db, 2)
+
+    assert user_retained_video_ids(db) == {2: set(ids)}
+
+
+def test_category_lookups_dont_scale_with_subscriptions(db):
+    # The worker resolves every subscription several times an idle pass, so
+    # the category lookup has to be one query, not one per subscription.
+    def queries_for(n_channels: int) -> int:
+        for i in range(n_channels):
+            cid = f"UCscale{n_channels:02d}{i:015d}"
+            db.add(Channel(channel_id=cid, title=cid))
+            db.add(Subscription(user_id=1, channel_id=cid, ignored=False))
+            db.add(ChannelCategory(user_id=1, channel_id=cid, category_id=10))
+        db.commit()
+        statements: list[str] = []
+        listener = lambda *args: statements.append(args[2])  # noqa: E731
+        engine = db.get_bind()
+        event.listen(engine, "before_cursor_execute", listener)
+        try:
+            channel_intents(db)
+        finally:
+            event.remove(engine, "before_cursor_execute", listener)
+        return len(statements)
+
+    add_user(db, 1, download_enabled=False)
+    db.add(Category(id=10, user_id=1, name="Keep", slug="keep", download_enabled=True))
+    db.commit()
+
+    assert queries_for(2) == queries_for(10)
 
 
 # --- Shorts are excluded from the archive when the channel excludes them ----
