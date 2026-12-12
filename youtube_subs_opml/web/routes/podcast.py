@@ -29,7 +29,6 @@ from sqlalchemy.orm import Session, aliased
 from ..config import get_settings
 from ..db import get_db
 from ..models import (
-    AudioCut,
     Category,
     Channel,
     ChannelCategory,
@@ -40,7 +39,7 @@ from ..models import (
     Video,
 )
 from ..services import sponsorblock
-from ..services.sources import followed_video_ids, sources_of, video_sources
+from ..services.sources import followed_video_ids, video_sources
 
 router = APIRouter(tags=["podcast"])
 
@@ -181,25 +180,6 @@ def build_podcast_feed(
     return ET.tostring(rss, encoding="utf-8", xml_declaration=True)
 
 
-def _cuts(db: Session, user: User, video_ids: list[str]) -> dict[str, AudioCut]:
-    """The SponsorBlock-cut copy to serve ``user`` for each of ``video_ids``
-    that has one, by video id. Whether an episode is cut depends on every
-    channel and playlist of the user's it's in (``podcast_cut_for``), the
-    same as when the downloader decides which cuts to make."""
-    kinds_by_sources: dict[frozenset[str], str | None] = {}
-    wanted: dict[str, str] = {}
-    for vid, sources in sources_of(db, video_ids).items():
-        key = frozenset(sources)
-        if key not in kinds_by_sources:
-            kinds_by_sources[key] = sponsorblock.podcast_cut_for(db, user, key)
-        if kinds := kinds_by_sources[key]:
-            wanted[vid] = kinds
-    if not wanted:
-        return {}
-    rows = db.execute(select(AudioCut).where(AudioCut.video_id.in_(wanted), AudioCut.path.is_not(None))).scalars()
-    return {c.video_id: c for c in rows if wanted[c.video_id] == c.categories}
-
-
 def _podcast_items(db: Session, user: User, base_url: str, token: str, category_id: int | None) -> list[dict]:
     """Completed downloads with extracted audio, in the user's scope: in a
     channel or playlist they follow (in the category, when there is one).
@@ -243,7 +223,7 @@ def _podcast_items(db: Session, user: User, base_url: str, token: str, category_
 
     # One row per (video, source); keep each video's first, in feed order.
     rows = {video.video_id: (video, download, author) for video, download, author in db.execute(stmt).tuples()}
-    cuts = _cuts(db, user, list(rows))
+    cuts = sponsorblock.served_cuts(db, user, list(rows))
     items = []
     for video, download, author in rows.values():
         cut = cuts.get(video.video_id)
@@ -346,7 +326,7 @@ def media_audio(token: str, video_id: str, db: Session = Depends(get_db)) -> Fil
     if download is None:
         raise HTTPException(status_code=404)
 
-    cut = _cuts(db, db.get_one(User, opml_token.user_id), [video_id]).get(video_id)
+    cut = sponsorblock.served_cuts(db, db.get_one(User, opml_token.user_id), [video_id]).get(video_id)
     path = cut.path if cut and cut.path and os.path.isfile(cut.path) else download.audio_path
     if path is None or not os.path.isfile(path):  # the query filters out None; narrows the type
         # The row says complete but the file isn't reachable from this process

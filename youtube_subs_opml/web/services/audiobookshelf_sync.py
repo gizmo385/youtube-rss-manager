@@ -7,16 +7,25 @@ Watch tab's key for it. Each run, per user:
 
 1. List the user's podcasts in Audiobookshelf that came from this app's feeds
    (the feed URL has the user's podcast token), and map each episode to its video.
-2. For each video with progress on either side, compare both with what they
-   agreed on last time (``AudiobookshelfProgress``). The side that moved wins;
-   if both did, the more recently updated one.
+   A video is one episode per podcast it's in: the all-channels feed and a
+   category's feed both have it, say.
+2. Per video, take Audiobookshelf's side to be its most recently updated
+   episode, and compare both sides with what they agreed on last time
+   (``AudiobookshelfProgress``). The side that moved wins; if both did, the
+   more recently updated one. The result goes to every episode of the video.
 
 Positions within ``TOLERANCE`` seconds count as equal, so a position that was just
 copied across doesn't bounce back. Finished in Audiobookshelf marks the video
-watched here and drops its resume point; a resume point that disappears here
-(finished in the player) marks it finished there. Positions are the same
-timeline only if the episode's audio is the video uncut, so with SponsorBlock
-removing segments from podcasts they drift apart.
+watched here and drops its resume point; played to the end in the player
+(``WatchProgressEnd``) marks it finished there, and moving back to the start
+in the player starts it over there.
+
+Positions are kept on the video's timeline. An episode whose audio had
+SponsorBlock segments cut out runs shorter, so its positions are mapped through
+the cut (``AudioCut.segments``). Which audio Audiobookshelf has is told by its
+duration: it downloads an episode once, and the cut can change after that. An
+episode whose duration matches neither the video nor the current cut isn't
+synced, since its positions can't be placed.
 """
 
 from __future__ import annotations
@@ -34,14 +43,31 @@ from sqlalchemy.orm import Session
 
 from ...tracing import record_failure
 from ..config import get_settings
-from ..models import AudiobookshelfAccount, AudiobookshelfProgress, Category, OpmlToken, User, WatchProgress
-from .audiobookshelf import AudiobookshelfClient, AudiobookshelfError, Progress
+from ..models import (
+    AudiobookshelfAccount,
+    AudiobookshelfProgress,
+    Category,
+    OpmlToken,
+    User,
+    Video,
+    WatchProgress,
+    WatchProgressEnd,
+)
+from .audiobookshelf import AudiobookshelfApi, AudiobookshelfClient, AudiobookshelfError, Progress
 from .crypto import decrypt_token
-from .watch import RESUME_MIN_SECONDS, save_progress, stage_watched
+from .sponsorblock import served_cuts
+from .watch import RESUME_MIN_SECONDS, save_progress, stage_progress_end, stage_watched
 
 logger = logging.getLogger(__name__)
 
 TOLERANCE = 5
+
+# How near an episode's duration in Audiobookshelf must be to the video's, or
+# the cut's, to count as that audio. Extracted audio and YouTube's duration
+# differ by a second or so.
+DURATION_MATCH = 3
+
+Range = tuple[float, float]
 
 _user_locks: defaultdict[int, threading.Lock] = defaultdict(threading.Lock)
 
@@ -68,7 +94,7 @@ def feed_url(token: str, slug: str | None) -> str:
     return f"{get_settings().base_url.rstrip('/')}/podcast/{token}/{slug or 'all'}.xml"
 
 
-def add_feed(db: Session, user: User, client: AudiobookshelfClient, slug: str | None) -> str:
+def add_feed(db: Session, user: User, client: AudiobookshelfApi, slug: str | None) -> str:
     """Add the user's podcast feed (a category's, or all channels') to
     Audiobookshelf. Returns ``"added"`` or ``"exists"``."""
     token = db.execute(select(OpmlToken.token).where(OpmlToken.user_id == user.id)).scalar_one_or_none()
@@ -108,12 +134,84 @@ def _timestamp(moment: datetime) -> float:
     return (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).timestamp()
 
 
-def sync_user(db: Session, user_id: int, client: AudiobookshelfClient) -> SyncResult:
+def parse_ranges(segments: str) -> list[Range]:
+    """``AudioCut.segments`` ("start-end,..." in video seconds) as ranges."""
+    out = []
+    for part in segments.split(","):
+        start, _, end = part.partition("-")
+        if start and end:
+            out.append((float(start), float(end)))
+    return sorted(out)
+
+
+def audio_to_video(t: float, cuts: list[Range]) -> float:
+    """A position in audio with ``cuts`` removed, on the video's timeline."""
+    for start, end in cuts:
+        if t >= start:  # ``t`` has been shifted onto the video's timeline so far
+            t += end - start
+        else:
+            break
+    return t
+
+
+def video_to_audio(t: float, cuts: list[Range]) -> float:
+    """A position in the video, in audio with ``cuts`` removed. Inside a cut
+    segment is where the segment was."""
+    removed = 0.0
+    for start, end in cuts:
+        if t >= end:
+            removed += end - start
+        elif t > start:
+            return start - removed
+        else:
+            break
+    return t - removed
+
+
+def timeline(
+    ep_duration: float | None, video_duration: int | None, cut_duration: int | None, cuts: list[Range]
+) -> list[Range] | None:
+    """The cuts in the audio Audiobookshelf has for an episode, told by its
+    duration: ``cuts`` if it matches the cut copy, none if it matches the
+    video, None (don't sync) if it matches neither. Without a duration to go
+    on, the audio is assumed to be what the feed serves now."""
+    if ep_duration is None:
+        return cuts
+    if cuts and cut_duration is not None and abs(ep_duration - cut_duration) <= DURATION_MATCH:
+        return cuts
+    if video_duration is None and not cuts:
+        return []
+    if video_duration is not None and abs(ep_duration - video_duration) <= DURATION_MATCH:
+        return []
+    return None
+
+
+@dataclass(frozen=True)
+class _Copy:
+    """One episode of a video in Audiobookshelf."""
+
+    item_id: str
+    episode_id: str
+    duration: float | None  # of the audio Audiobookshelf has
+    cuts: list[Range]
+
+
+def _state(p: Progress | None, cuts: list[Range]) -> tuple[int | None, bool]:
+    """Audiobookshelf's progress as (resume point on the video's timeline, finished)."""
+    if p is None:
+        return None, False
+    if p.finished:
+        return None, True
+    pos = int(audio_to_video(p.current_time, cuts))
+    return (pos if p.current_time >= RESUME_MIN_SECONDS else None), False
+
+
+def sync_user(db: Session, user_id: int, client: AudiobookshelfApi) -> SyncResult:
     with _user_locks[user_id]:
         return _sync_user(db, user_id, client)
 
 
-def _sync_user(db: Session, user_id: int, client: AudiobookshelfClient) -> SyncResult:
+def _sync_user(db: Session, user_id: int, client: AudiobookshelfApi) -> SyncResult:
     result = SyncResult()
     user = db.get(User, user_id)
     token = db.execute(select(OpmlToken.token).where(OpmlToken.user_id == user_id)).scalar_one_or_none()
@@ -122,87 +220,116 @@ def _sync_user(db: Session, user_id: int, client: AudiobookshelfClient) -> SyncR
 
     folder = client.podcast_folder()
     prefix = f"{get_settings().base_url.rstrip('/')}/podcast/{token}/"
-    # (item id, episode id) -> (video id, episode's duration in Audiobookshelf)
-    episodes: dict[tuple[str, str], tuple[str, float | None]] = {}
+    # video id -> [(item id, episode id, episode's duration in Audiobookshelf)]
+    found: dict[str, list[tuple[str, str, float | None]]] = {}
     for item_id, url in client.podcasts(folder.library_id).items():
         if not url.startswith(prefix):
             continue
         for ep in client.episodes(item_id):
             if vid := video_id_of(ep.enclosure_url, token):
-                episodes[(item_id, ep.id)] = (vid, ep.duration)
-    if not episodes:
+                found.setdefault(vid, []).append((item_id, ep.id, ep.duration))
+    if not found:
         return result
 
-    remote: dict[tuple[str, str], Progress] = {(p.item_id, p.episode_id): p for p in client.progress()}
-    keys = [vid for vid, _ in episodes.values()]
-    local = {
-        row.video_key: row
-        for row in db.execute(
-            select(WatchProgress).where(WatchProgress.user_id == user_id, WatchProgress.video_key.in_(keys))
-        ).scalars()
-    }
-    agreed = {
-        row.video_key: row
-        for row in db.execute(
-            select(AudiobookshelfProgress).where(
-                AudiobookshelfProgress.user_id == user_id, AudiobookshelfProgress.video_key.in_(keys)
-            )
-        ).scalars()
-    }
+    keys = list(found)
+    durations = dict(db.execute(select(Video.video_id, Video.duration_seconds).where(Video.video_id.in_(keys))).all())
+    cut_rows = served_cuts(db, user, keys)
+    copies: dict[str, list[_Copy]] = {}
+    for vid, eps in found.items():
+        cut = cut_rows.get(vid)
+        cuts = parse_ranges(cut.segments) if cut and cut.segments else []
+        for item_id, ep_id, ep_duration in eps:
+            ranges = timeline(ep_duration, durations.get(vid), cut.duration_seconds if cut else None, cuts)
+            if ranges is None:
+                logger.info("Audiobookshelf's copy of %s matches neither the video nor its cut; not syncing it", vid)
+                continue
+            copies.setdefault(vid, []).append(_Copy(item_id, ep_id, ep_duration, ranges))
+    if not copies:
+        return result
+    keys = list(copies)
 
-    for (item_id, ep_id), (vid, ep_duration) in episodes.items():
-        r = remote.get((item_id, ep_id))
-        r_fin = bool(r and r.finished)
-        r_pos = int(r.current_time) if r and not r_fin and r.current_time >= RESUME_MIN_SECONDS else None
+    remote: dict[tuple[str, str], Progress] = {(p.item_id, p.episode_id): p for p in client.progress()}
+
+    def rows(model):
+        return {
+            row.video_key: row
+            for row in db.execute(select(model).where(model.user_id == user_id, model.video_key.in_(keys))).scalars()
+        }
+
+    local: dict[str, WatchProgress] = rows(WatchProgress)
+    ends: dict[str, WatchProgressEnd] = rows(WatchProgressEnd)
+    agreed: dict[str, AudiobookshelfProgress] = rows(AudiobookshelfProgress)
+
+    for vid, vcopies in copies.items():
+        # Audiobookshelf's side: whichever of the video's episodes moved last.
+        latest = max(
+            ((remote[(c.item_id, c.episode_id)], c) for c in vcopies if (c.item_id, c.episode_id) in remote),
+            key=lambda pc: pc[0].last_update,
+            default=None,
+        )
+        r = latest[0] if latest else None
+        r_pos, r_fin = _state(r, latest[1].cuts) if latest else (None, False)
+
         row = local.get(vid)
+        end = ends.get(vid)
         l_pos = row.position_seconds if row else None
+        l_fin = row is None and end is not None and end.finished
         base = agreed.get(vid)
-        if base is None and r_pos is None and not r_fin and l_pos is None:
+        if base is None and r_pos is None and not r_fin and l_pos is None and not l_fin:
             continue  # nothing on either side
 
-        if base is None:
-            r_moved = r_fin or r_pos is not None
-            l_moved = l_pos is not None
-        else:
-            r_moved = r_fin != base.finished or not _close(r_pos, None if base.finished else base.position_seconds)
-            l_moved = not _close(l_pos, base.position_seconds)
+        def moved(pos: int | None, fin: bool, base=base) -> bool:
+            if base is None:
+                return fin or pos is not None
+            return fin != base.finished or (not fin and not _close(pos, base.position_seconds))
+
+        r_moved, l_moved = moved(r_pos, r_fin), moved(l_pos, l_fin)
         if not r_moved and not l_moved:
             continue
         if r_moved and l_moved:
-            # A resume point that's gone here was finished here, which is as
-            # recent as it gets.
-            l_at = _timestamp(row.updated_at) if row else float("inf")
-            take_remote = (r.last_update if r else 0) >= l_at
+            l_at = _timestamp(row.updated_at) if row else _timestamp(end.ended_at) if end else 0.0
+            take_remote = (r.last_update if r else 0.0) >= l_at
         else:
             take_remote = r_moved
 
         if take_remote:
             if r_fin:
                 stage_watched(db, user_id, [vid], True)
+                stage_progress_end(db, user_id, vid, finished=True)
                 if row is not None:
                     db.delete(row)
                 db.commit()
-                state = (None, True)
+                state: tuple[int | None, bool] = (None, True)
             else:
-                save_progress(user, db, vid, r.current_time if r else 0, (r.duration if r else 0) or None)
+                save_progress(user, db, vid, r_pos or 0, durations.get(vid))
                 after = db.get(WatchProgress, (user_id, vid))
                 state = (after.position_seconds if after else None, False)
             result.pulled += 1
         else:
-            duration = (row.duration_seconds if row else None) or ep_duration or (r.duration if r else 0) or 0
-            if l_pos is None:
-                # The resume point went away here: the video was finished in the player.
-                client.set_progress(item_id, ep_id, current_time=duration, duration=duration, finished=True)
-                state = (None, True)
-            else:
-                client.set_progress(item_id, ep_id, current_time=l_pos, duration=duration, finished=False)
-                state = (l_pos, False)
+            state = (l_pos, l_fin)
             result.pushed += 1
 
+        # Bring every episode of the video to the agreed state, not just the
+        # one that moved, so the others don't look like they've moved next time.
+        for c in vcopies:
+            p = remote.get((c.item_id, c.episode_id))
+            have = _state(p, c.cuts)
+            if have[1] == state[1] and _close(have[0], state[0]):
+                continue
+            if p is None and state == (None, False):
+                continue  # never started there, and nothing to start it at
+            duration = c.duration or (p.duration if p else 0) or float(durations.get(vid) or 0)
+            if state[1]:
+                client.set_progress(c.item_id, c.episode_id, current_time=duration, duration=duration, finished=True)
+            else:
+                at = video_to_audio(state[0], c.cuts) if state[0] is not None else 0.0
+                client.set_progress(c.item_id, c.episode_id, current_time=at, duration=duration, finished=False)
+
         if base is None:
-            db.add(AudiobookshelfProgress(user_id=user_id, video_key=vid, position_seconds=state[0], finished=state[1]))
-        else:
-            base.position_seconds, base.finished = state
+            base = AudiobookshelfProgress(user_id=user_id, video_key=vid)
+            db.add(base)
+            agreed[vid] = base
+        base.position_seconds, base.finished = state
         db.commit()
     return result
 

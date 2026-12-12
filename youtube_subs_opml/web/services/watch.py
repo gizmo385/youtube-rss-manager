@@ -38,6 +38,7 @@ from ..models import (
     VideoShort,
     WatchedVideo,
     WatchProgress,
+    WatchProgressEnd,
 )
 from .jellyfin import jellyfin_deep_link
 from .live import resolve_include_live
@@ -549,20 +550,40 @@ def search_videos(user: User, db: Session, query: str) -> list[dict]:
 
 def save_progress(user: User, db: Session, key: str, position: float, duration: float | None) -> None:
     """Record where ``user`` is in ``key``, or forget it when there's nothing
-    to resume (see RESUME_MIN_SECONDS / RESUME_DONE_FRACTION)."""
+    to resume (see RESUME_MIN_SECONDS / RESUME_DONE_FRACTION). Forgetting it
+    notes why in ``WatchProgressEnd``: finished, or (when there was a resume
+    point) moved back to the start."""
     pos = int(position)
     dur = int(duration) if duration else None
     row = db.get(WatchProgress, (user.id, key))
     if pos < RESUME_MIN_SECONDS or (dur and pos >= dur * RESUME_DONE_FRACTION):
+        finished = pos >= RESUME_MIN_SECONDS
+        if finished or row is not None:
+            stage_progress_end(db, user.id, key, finished=finished)
         if row is not None:
             db.delete(row)
-    elif row is None:
-        db.add(WatchProgress(user_id=user.id, video_key=key, position_seconds=pos, duration_seconds=dur))
     else:
-        row.position_seconds = pos
-        row.duration_seconds = dur or row.duration_seconds
-        row.updated_at = datetime.now(UTC)
+        end = db.get(WatchProgressEnd, (user.id, key))
+        if end is not None:
+            db.delete(end)
+        if row is None:
+            db.add(WatchProgress(user_id=user.id, video_key=key, position_seconds=pos, duration_seconds=dur))
+        else:
+            row.position_seconds = pos
+            row.duration_seconds = dur or row.duration_seconds
+            row.updated_at = datetime.now(UTC)
     db.commit()
+
+
+def stage_progress_end(db: Session, user_id: int, key: str, *, finished: bool) -> None:
+    """Note, without committing, that ``key``'s resume point went away: it was
+    finished, or moved back to the start."""
+    end = db.get(WatchProgressEnd, (user_id, key))
+    if end is None:
+        db.add(WatchProgressEnd(user_id=user_id, video_key=key, finished=finished, ended_at=datetime.now(UTC)))
+    else:
+        end.finished = finished
+        end.ended_at = datetime.now(UTC)
 
 
 def set_watched(user: User, db: Session, keys: list[str], watched: bool) -> None:

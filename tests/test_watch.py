@@ -29,6 +29,7 @@ from youtube_subs_opml.web.models import (
     VideoShort,
     WatchedVideo,
     WatchProgress,
+    WatchProgressEnd,
 )
 from youtube_subs_opml.web.routes import watch
 from youtube_subs_opml.web.services.watch import build_watch_feed, save_progress, set_watched
@@ -546,3 +547,18 @@ def test_classify_recent_skips_channels_nobody_hides_shorts_from(sessionmaker_, 
     monkeypatch.setattr(shorts, "_probe_is_short", lambda vid, client: pytest.fail(f"probed {vid}"))
     with sessionmaker_() as s:
         assert shorts.classify_recent(s, since=NOW - timedelta(days=30)) == 0
+
+
+def test_save_progress_notes_why_a_resume_point_went_away(sessionmaker_):
+    _progress(sessionmaker_, "a_new", 300, 600)
+    _progress(sessionmaker_, "b_arch", 300, 600)
+    with sessionmaker_() as s:
+        user = s.get_one(User, 1)
+        save_progress(user, s, "a_new", 580, 600)  # finished
+        save_progress(user, s, "b_arch", 2, 600)  # back to the start
+        save_progress(user, s, "c_never", 3, 600)  # never had one: nothing to note
+        assert s.get_one(WatchProgressEnd, (1, "a_new")).finished
+        assert not s.get_one(WatchProgressEnd, (1, "b_arch")).finished
+        assert s.get(WatchProgressEnd, (1, "c_never")) is None
+        save_progress(user, s, "a_new", 120, 600)  # watching again
+        assert s.get(WatchProgressEnd, (1, "a_new")) is None

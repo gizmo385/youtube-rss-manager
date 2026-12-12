@@ -563,6 +563,21 @@ class WatchProgress(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class WatchProgressEnd(Base):
+    """How and when a video's resume point last went away: played to the end
+    (``finished``), or moved back to the start. Kept so a sync can tell the two
+    apart, since both leave no ``WatchProgress`` row (see
+    ``services.watch.save_progress``). Saving a new resume point deletes it.
+    """
+
+    __tablename__ = "watch_progress_ends"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    video_key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    finished: Mapped[bool] = mapped_column(Boolean)
+    ended_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class FreshRssAccount(Base):
     """Per-user FreshRSS credentials, for syncing watched state with read state.
 

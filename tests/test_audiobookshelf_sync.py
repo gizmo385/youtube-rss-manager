@@ -12,7 +12,16 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from youtube_subs_opml.web.db import Base, make_session_factory
-from youtube_subs_opml.web.models import Category, OpmlToken, User, WatchedVideo, WatchProgress
+from youtube_subs_opml.web.models import (
+    AudioCut,
+    Category,
+    Channel,
+    OpmlToken,
+    User,
+    Video,
+    WatchedVideo,
+    WatchProgress,
+)
 from youtube_subs_opml.web.services import audiobookshelf_sync as sync
 from youtube_subs_opml.web.services.audiobookshelf import AudiobookshelfError, Episode, Folder, Progress
 
@@ -72,9 +81,9 @@ class FakeAbs:
             item_id, episode_id, current_time, duration, finished, datetime.now(UTC).timestamp()
         )
 
-    def create_podcast(self, folder, **kwargs):
-        self.created.append(kwargs)
-        self.items[f"new{len(self.created)}"] = kwargs["feed_url"]
+    def create_podcast(self, folder, *, title, feed_url, author, description):
+        self.created.append({"title": title, "feed_url": feed_url, "author": author, "description": description})
+        self.items[f"new{len(self.created)}"] = feed_url
         return "new"
 
     def listen(self, video, pos, *, finished=False, ago=0.0):
@@ -178,3 +187,132 @@ def test_add_feed_is_idempotent_and_names_categories(db):
     with pytest.raises(AudiobookshelfError):
         sync.add_feed(db, user, abs_, "nope")
 
+
+# --- a video in more than one podcast --------------------------------------
+
+
+def _two_feeds() -> FakeAbs:
+    """vid1 in both the all-channels podcast and a category's, as the
+    settings page's two "Add to Audiobookshelf" buttons set up."""
+    abs_ = FakeAbs()
+    abs_.items["li_2"] = f"{BASE}/podcast/{TOKEN}/science.xml"
+    abs_.eps["li_2"] = [Episode("ep2_vid1", f"{BASE}/media/{TOKEN}/vid1.m4a", 600.0)]
+    return abs_
+
+
+def test_listening_in_one_podcast_keeps_the_resume_point_and_moves_the_other(db):
+    abs_ = _two_feeds()
+    abs_.listen("vid1", 120)
+    sync.sync_user(db, USER, abs_)
+    assert db.get(WatchProgress, (USER, "vid1")).position_seconds == 120
+    assert abs_.prog[("li_2", "ep2_vid1")].current_time == 120
+    for _ in range(2):
+        again = sync.sync_user(db, USER, abs_)
+        assert (again.pulled, again.pushed) == (0, 0)
+        assert db.get(WatchProgress, (USER, "vid1")).position_seconds == 120
+
+
+def test_the_most_recently_moved_podcast_speaks_for_the_video(db):
+    abs_ = _two_feeds()
+    abs_.prog[("li_2", "ep2_vid1")] = Progress("li_2", "ep2_vid1", 400, 600.0, False, datetime.now(UTC).timestamp())
+    abs_.listen("vid1", 120, ago=600)
+    sync.sync_user(db, USER, abs_)
+    assert db.get(WatchProgress, (USER, "vid1")).position_seconds == 400
+    assert abs_.prog[(ITEM, "ep_vid1")].current_time == 400
+
+
+def test_progress_here_goes_to_every_podcast(db):
+    db.add(WatchProgress(user_id=USER, video_key="vid1", position_seconds=200, duration_seconds=600))
+    db.commit()
+    abs_ = _two_feeds()
+    sync.sync_user(db, USER, abs_)
+    assert abs_.prog[(ITEM, "ep_vid1")].current_time == 200
+    assert abs_.prog[("li_2", "ep2_vid1")].current_time == 200
+
+
+# --- finished, or started over ----------------------------------------------
+
+
+def test_moving_back_to_the_start_in_the_player_starts_it_over_there(db):
+    abs_ = FakeAbs()
+    abs_.listen("vid1", 300)
+    sync.sync_user(db, USER, abs_)
+    sync.save_progress(db.get(User, USER), db, "vid1", 3, 600)
+    result = sync.sync_user(db, USER, abs_)
+    assert result.pushed == 1
+    p = abs_.prog[(ITEM, "ep_vid1")]
+    assert (p.current_time, p.finished) == (0, False)
+    again = sync.sync_user(db, USER, abs_)
+    assert (again.pulled, again.pushed) == (0, 0)
+
+
+def test_finished_there_does_not_bounce_back_as_unfinished(db):
+    abs_ = FakeAbs()
+    abs_.listen("vid1", 600, finished=True)
+    sync.sync_user(db, USER, abs_)
+    assert db.get(WatchedVideo, (USER, "vid1")) is not None
+    again = sync.sync_user(db, USER, abs_)
+    assert (again.pulled, again.pushed) == (0, 0)
+    assert abs_.prog[(ITEM, "ep_vid1")].finished
+
+
+def test_watching_again_after_finishing_there_resumes_there(db):
+    abs_ = FakeAbs()
+    abs_.listen("vid1", 600, finished=True)
+    sync.sync_user(db, USER, abs_)
+    sync.save_progress(db.get(User, USER), db, "vid1", 90, 600)
+    sync.sync_user(db, USER, abs_)
+    p = abs_.prog[(ITEM, "ep_vid1")]
+    assert (p.current_time, p.finished) == (90, False)
+
+
+# --- SponsorBlock-cut audio ---------------------------------------------------
+
+
+def test_positions_map_through_cut_segments():
+    cuts = sync.parse_ranges("100.0-140.0,300.0-320.0")
+    assert cuts == [(100, 140), (300, 320)]
+    assert sync.audio_to_video(50, cuts) == 50
+    assert sync.audio_to_video(150, cuts) == 190  # after the first cut
+    assert sync.audio_to_video(270, cuts) == 330  # after both
+    for t in (50, 190, 330):
+        assert sync.audio_to_video(sync.video_to_audio(t, cuts), cuts) == t
+    assert sync.video_to_audio(120, cuts) == 100  # inside a cut: where it was
+
+
+def test_which_audio_audiobookshelf_has_is_told_by_its_duration():
+    cuts = [(100.0, 140.0)]
+    assert sync.timeline(560.0, 600, 560, cuts) == cuts  # the cut copy
+    assert sync.timeline(601.0, 600, 560, cuts) == []  # downloaded before the cut
+    assert sync.timeline(540.0, 600, 560, cuts) is None  # an older, different cut
+    assert sync.timeline(None, 600, 560, cuts) == cuts  # no duration: what the feed serves now
+
+
+def _cut_feed(db, monkeypatch, ep_duration: float) -> FakeAbs:
+    db.add(Channel(channel_id="UCx", title="x"))
+    db.commit()
+    db.add(Video(video_id="vid1", channel_id="UCx", title="t", duration_seconds=600))
+    db.commit()
+    cut = AudioCut(video_id="vid1", categories="sponsor", segments="100.0-140.0", duration_seconds=560)
+    monkeypatch.setattr(sync, "served_cuts", lambda db, user, keys: {"vid1": cut})
+    abs_ = FakeAbs()
+    abs_.eps[ITEM] = [Episode("ep_vid1", f"{BASE}/media/{TOKEN}/vid1.m4a", ep_duration)]
+    return abs_
+
+
+def test_cut_audio_positions_land_on_the_videos_timeline(db, monkeypatch):
+    abs_ = _cut_feed(db, monkeypatch, 560.0)
+    abs_.listen("vid1", 150)
+    sync.sync_user(db, USER, abs_)
+    assert db.get(WatchProgress, (USER, "vid1")).position_seconds == 190
+    sync.save_progress(db.get(User, USER), db, "vid1", 340, 600)
+    sync.sync_user(db, USER, abs_)
+    p = abs_.prog[(ITEM, "ep_vid1")]
+    assert (p.current_time, p.duration) == (300, 560)
+
+
+def test_audio_matching_neither_the_video_nor_the_cut_is_left_alone(db, monkeypatch):
+    abs_ = _cut_feed(db, monkeypatch, 500.0)
+    abs_.listen("vid1", 150)
+    assert sync.sync_user(db, USER, abs_).pulled == 0
+    assert db.get(WatchProgress, (USER, "vid1")) is None

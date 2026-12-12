@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from typing import Protocol
 
 import httpx
 
@@ -59,6 +60,24 @@ class Folder:
     library_id: str
     folder_id: str
     path: str
+
+
+class AudiobookshelfApi(Protocol):
+    """What the sync uses of ``AudiobookshelfClient``, so tests can stand in for it."""
+
+    def podcast_folder(self) -> Folder: ...
+
+    def podcasts(self, library_id: str) -> dict[str, str]: ...
+
+    def episodes(self, item_id: str) -> list[Episode]: ...
+
+    def progress(self) -> list[Progress]: ...
+
+    def set_progress(
+        self, item_id: str, episode_id: str, *, current_time: float, duration: float, finished: bool
+    ) -> None: ...
+
+    def create_podcast(self, folder: Folder, *, title: str, feed_url: str, author: str, description: str) -> str: ...
 
 
 @dataclass
@@ -107,10 +126,7 @@ class AudiobookshelfClient:
     def podcasts(self, library_id: str) -> dict[str, str]:
         """Map ``library item id -> feed URL`` for every podcast in the library."""
         data = self._request("GET", f"/api/libraries/{library_id}/items", params={"limit": 0}).json()
-        return {
-            r["id"]: (r.get("media", {}).get("metadata", {}).get("feedUrl") or "")
-            for r in data.get("results", [])
-        }
+        return {r["id"]: (r.get("media", {}).get("metadata", {}).get("feedUrl") or "") for r in data.get("results", [])}
 
     def episodes(self, item_id: str) -> list[Episode]:
         data = self._request("GET", f"/api/items/{item_id}", params={"expanded": 1}).json()
@@ -173,7 +189,9 @@ class AudiobookshelfClient:
             # Fetch what's in the feed now rather than at the next hour.
             self._request("GET", f"/api/podcasts/{item_id}/checknew", params={"limit": 25})
         except AudiobookshelfError:
-            logger.warning("Audiobookshelf podcast %s added, but the first episode check failed", item_id, exc_info=True)
+            logger.warning(
+                "Audiobookshelf podcast %s added, but the first episode check failed", item_id, exc_info=True
+            )
         return item_id
 
 

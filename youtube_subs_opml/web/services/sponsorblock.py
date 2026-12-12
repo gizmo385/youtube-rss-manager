@@ -42,8 +42,9 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..models import Category, ChannelCategory, Subscription, User
+from ..models import AudioCut, Category, ChannelCategory, Subscription, User
 from .prefs import resolve
+from .sources import sources_of
 
 logger = logging.getLogger(__name__)
 
@@ -175,6 +176,25 @@ def podcast_cut_for(db: Session, user: User, source_ids: Iterable[str]) -> str |
         )
     ).scalars()
     return next((kinds for channel_id in sorted(followed) if (kinds := podcast_cut(db, user, channel_id))), None)
+
+
+def served_cuts(db: Session, user: User, video_ids: Iterable[str]) -> dict[str, AudioCut]:
+    """The SponsorBlock-cut copy to serve ``user`` for each of ``video_ids``
+    that has one, by video id. Whether an episode is cut depends on every
+    channel and playlist of the user's it's in (``podcast_cut_for``), the
+    same as when the downloader decides which cuts to make."""
+    kinds_by_sources: dict[frozenset[str], str | None] = {}
+    wanted: dict[str, str] = {}
+    for vid, sources in sources_of(db, video_ids).items():
+        key = frozenset(sources)
+        if key not in kinds_by_sources:
+            kinds_by_sources[key] = podcast_cut_for(db, user, key)
+        if kinds := kinds_by_sources[key]:
+            wanted[vid] = kinds
+    if not wanted:
+        return {}
+    rows = db.execute(select(AudioCut).where(AudioCut.video_id.in_(wanted), AudioCut.path.is_not(None))).scalars()
+    return {c.video_id: c for c in rows if wanted[c.video_id] == c.categories}
 
 
 @dataclass(frozen=True)
