@@ -510,7 +510,7 @@
         {% if audiobookshelf_feeds is not none and '' in audiobookshelf_feeds %}
         <span class="status-inline ok"><span class="dot"></span>In Audiobookshelf</span>
         {% elif audiobookshelf %}
-        <form method="post" action="/settings/audiobookshelf/add-feed" style="display:inline"><button type="submit" class="btn btn-sm">Add to Audiobookshelf</button></form>
+        <form method="post" action="/settings/audiobookshelf/add-feed" class="abs-add-form" style="display:inline"><button type="submit" class="btn btn-sm">Add to Audiobookshelf</button></form>
         {% endif %}
       </div>
       {% for cat in categories %}
@@ -521,7 +521,7 @@
         {% if audiobookshelf_feeds is not none and cat.slug in audiobookshelf_feeds %}
         <span class="status-inline ok"><span class="dot"></span>In Audiobookshelf</span>
         {% elif audiobookshelf %}
-        <form method="post" action="/settings/audiobookshelf/add-feed" style="display:inline"><input type="hidden" name="slug" value="{{ cat.slug }}"><button type="submit" class="btn btn-sm">Add to Audiobookshelf</button></form>
+        <form method="post" action="/settings/audiobookshelf/add-feed" class="abs-add-form" style="display:inline"><input type="hidden" name="slug" value="{{ cat.slug }}"><button type="submit" class="btn btn-sm">Add to Audiobookshelf</button></form>
         {% endif %}
       </div>
       {% endfor %}
@@ -586,6 +586,34 @@
 </div>
 
 <script>
+// "Add to Audiobookshelf" waits while Audiobookshelf creates the podcast and
+// reads the feed, which takes a few seconds: show that it's working, and stop
+// a second press adding it twice.
+(function () {
+  var forms = document.querySelectorAll('.abs-add-form');
+  forms.forEach(function (form) {
+    form.addEventListener('submit', function (e) {
+      var button = form.querySelector('button');
+      if (button.disabled) { e.preventDefault(); return; }
+      button.disabled = true;
+      button.setAttribute('aria-busy', 'true');
+      button.classList.add('is-busy');
+      button.textContent = 'Adding…';
+    });
+  });
+  // Coming back to this page from history shows it as it was left.
+  window.addEventListener('pageshow', function (e) {
+    if (!e.persisted) return;
+    forms.forEach(function (form) {
+      var button = form.querySelector('button');
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+      button.classList.remove('is-busy');
+      button.textContent = 'Add to Audiobookshelf';
+    });
+  });
+})();
+
 (function () {
   var buttons = document.querySelectorAll('.page-tab');
   function show(tab) {

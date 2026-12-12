@@ -83,7 +83,7 @@ class FakeAbs:
             item_id, episode_id, current_time, duration, finished, datetime.now(UTC).timestamp()
         )
 
-    def create_podcast(self, folder, *, title, feed_url, author, description, dirname=None):
+    def create_podcast(self, folder, *, title, feed_url, author, description, dirname=None, image_url=""):
         self.created.append(
             {
                 "title": title,
@@ -92,6 +92,7 @@ class FakeAbs:
                 "description": description,
                 "dirname": dirname,
                 "library_id": folder.library_id,
+                "image_url": image_url,
             }
         )
         self.items[f"new{len(self.created)}"] = feed_url
@@ -209,6 +210,17 @@ def test_add_feed_uses_the_chosen_library_and_a_folder_named_for_its_owner(db):
     assert abs_.created[0]["library_id"] == "lib_chris"
     assert abs_.created[0]["title"] == "Archived videos"
     assert abs_.created[0]["dirname"] == "Archived videos (Chris)"
+
+
+def test_add_feed_gives_audiobookshelf_the_feeds_cover(db, monkeypatch):
+    monkeypatch.setenv("PODCAST_COVER_URL", "https://example.com/cover.png")
+    from youtube_subs_opml.web import config
+
+    config.get_settings.cache_clear()
+    abs_ = FakeAbs()
+    abs_.items = {}
+    sync.add_feed(db, db.get(User, USER), abs_, None)
+    assert abs_.created[0]["image_url"] == "https://example.com/cover.png"
 
 
 def test_sync_reads_the_chosen_library(db):
@@ -372,6 +384,7 @@ def test_a_new_podcast_downloads_its_back_catalog(monkeypatch):
     assert item == "li_new"
     post, patch, check = calls
     assert post[2]["path"] == "/podcasts/Archived videos (Chris)"
+    assert "imageUrl" not in post[2]["media"]["metadata"]  # none given
     assert patch[:3] == (
         "PATCH",
         "https://abs/api/items/li_new/media",
