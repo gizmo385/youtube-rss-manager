@@ -100,6 +100,9 @@ class Settings(BaseSettings):
     # how quickly reads in FreshRSS show up here. A no-op for users without a
     # FreshRSS account.
     freshrss_sync_interval_minutes: int = Field(5)
+    # How often to reconcile listening progress with Audiobookshelf. A no-op for
+    # users without an Audiobookshelf account.
+    audiobookshelf_sync_interval_minutes: int = Field(2)
     # --- Podcast feeds ------------------------------------------------------
     # RSS <language> for generated podcast feeds.
     podcast_language: str = Field("en")

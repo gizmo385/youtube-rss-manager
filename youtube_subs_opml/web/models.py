@@ -453,6 +453,28 @@ class JellyfinAccount(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class AudiobookshelfAccount(Base):
+    __tablename__ = "audiobookshelf_accounts"
+    __table_args__ = (UniqueConstraint("user_id", name="uq_audiobookshelf_account_user"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    base_url: Mapped[str] = mapped_column(String(512))
+    token_encrypted: Mapped[bytes] = mapped_column(LargeBinary)
+    last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AudiobookshelfProgress(Base):
+    __tablename__ = "audiobookshelf_progress"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    video_key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    position_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    finished: Mapped[bool] = mapped_column(Boolean, server_default=text("false"), default=False)
+
+
 class CategoryPlaylist(Base):
     """Maps a category to the Jellyfin playlist mirroring it.
 
