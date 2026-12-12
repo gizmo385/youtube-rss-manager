@@ -299,6 +299,61 @@
 
   <section class="card">
     <div class="card-head">
+      <h2 class="card-title">Audiobookshelf</h2>
+      {% if audiobookshelf and audiobookshelf.last_verified_at %}
+      <span class="status-inline ok"><span class="dot"></span>Verified {{ audiobookshelf.last_verified_at.strftime('%Y-%m-%d %H:%M') }}</span>
+      {% elif audiobookshelf %}
+      <span class="status-inline fail"><span class="dot"></span>Not yet verified</span>
+      {% endif %}
+    </div>
+    <div class="card-body">
+      {% if audiobookshelf_test == 'ok' %}
+      <p class="status-inline ok" role="status" style="margin:0 0 10px"><span class="dot"></span>Connection succeeded.</p>
+      {% elif audiobookshelf_test == 'fail' %}
+      <p class="status-inline fail" role="alert" style="margin:0 0 10px"><span class="dot"></span>Connection failed — check the URL and API token.</p>
+      {% endif %}
+      {% if audiobookshelf_sync == 'ok' %}
+      <p class="status-inline ok" role="status" style="margin:0 0 10px"><span class="dot"></span>Progress sync complete.</p>
+      {% elif audiobookshelf_sync == 'fail' %}
+      <p class="status-inline fail" role="alert" style="margin:0 0 10px"><span class="dot"></span>Sync failed — check the connection and the app logs.</p>
+      {% endif %}
+      {% if audiobookshelf_test == 'missing' or audiobookshelf_sync == 'missing' or audiobookshelf_add == 'missing' %}
+      <p class="status-inline fail" role="alert" style="margin:0 0 10px"><span class="dot"></span>Save your Audiobookshelf connection first.</p>
+      {% endif %}
+
+      <form method="post" action="/settings/audiobookshelf">
+        <div class="field-grid">
+          <label class="field">
+            <span class="field-label">Base URL</span>
+            <input type="url" name="base_url" placeholder="https://audiobookshelf.example.com"
+                   value="{{ audiobookshelf.base_url if audiobookshelf else '' }}" required>
+          </label>
+          <label class="field">
+            <span class="field-label">API token</span>
+            <input type="password" name="token" autocomplete="off"
+                   placeholder="{% if audiobookshelf %}•••••• (blank keeps current){% else %}Settings → API Keys (admin){% endif %}"
+                   {% if not audiobookshelf %}required{% endif %}>
+          </label>
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn-primary">Save connection</button>
+          {% if audiobookshelf %}
+          <button type="submit" class="btn btn-ghost" formaction="/settings/audiobookshelf/test" formnovalidate>Test</button>
+          <button type="submit" class="btn" formaction="/settings/audiobookshelf/sync" formnovalidate>Sync progress now</button>
+          <button type="submit" class="btn btn-ghost" formaction="/settings/audiobookshelf/delete" formnovalidate>Disconnect</button>
+          {% endif %}
+        </div>
+      </form>
+      <p class="help-text" style="margin:10px 0 0">
+        Add a feed to Audiobookshelf with its button under Podcast Feeds, which needs a podcast library there and an admin token.
+        Where you stop listening there shows up as a resume point on the Watch tab, and the other way round, within a couple of minutes.
+        Audiobookshelf must be able to reach <code class="mono">{{ base_url }}</code>.
+      </p>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
       <h2 class="card-title">FreshRSS</h2>
       {% if freshrss and freshrss.last_synced_at %}
       <span class="status-inline ok"><span class="dot"></span>Synced {{ freshrss.last_synced_at.strftime('%Y-%m-%d %H:%M') }}</span>
@@ -428,16 +483,29 @@
       <p class="help-text" style="margin:0 0 10px">
         Episodes appear only for channels with <strong>Generate podcast feeds</strong> enabled, once audio has been extracted.
       </p>
+      {% if audiobookshelf_add == 'added' %}
+      <p class="status-inline ok" role="status" style="margin:0 0 10px"><span class="dot"></span>Added to Audiobookshelf. Episodes appear as it downloads them.</p>
+      {% elif audiobookshelf_add == 'exists' %}
+      <p class="status-inline ok" role="status" style="margin:0 0 10px"><span class="dot"></span>Already in Audiobookshelf.</p>
+      {% elif audiobookshelf_add == 'fail' %}
+      <p class="status-inline fail" role="alert" style="margin:0 0 10px"><span class="dot"></span>Couldn't add it — check the connection (and that it has a podcast library and an admin token).</p>
+      {% endif %}
       <div class="url-row">
         <span class="url-label">All channels</span>
         <code class="mono">{{ base_url }}/podcast/{{ opml_token.token }}/all.xml</code>
         <button type="button" class="btn btn-sm" onclick="copyUrl(this, '{{ base_url }}/podcast/{{ opml_token.token }}/all.xml')">Copy</button>
+        {% if audiobookshelf %}
+        <form method="post" action="/settings/audiobookshelf/add-feed" style="display:inline"><button type="submit" class="btn btn-sm">Add to Audiobookshelf</button></form>
+        {% endif %}
       </div>
       {% for cat in categories %}
       <div class="url-row">
         <span class="url-label">{{ cat.name }}</span>
         <code class="mono">{{ base_url }}/podcast/{{ opml_token.token }}/{{ cat.slug }}.xml</code>
         <button type="button" class="btn btn-sm" onclick="copyUrl(this, '{{ base_url }}/podcast/{{ opml_token.token }}/{{ cat.slug }}.xml')">Copy</button>
+        {% if audiobookshelf %}
+        <form method="post" action="/settings/audiobookshelf/add-feed" style="display:inline"><input type="hidden" name="slug" value="{{ cat.slug }}"><button type="submit" class="btn btn-sm">Add to Audiobookshelf</button></form>
+        {% endif %}
       </div>
       {% endfor %}
     </div>

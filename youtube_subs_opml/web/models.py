@@ -453,6 +453,37 @@ class JellyfinAccount(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class AudiobookshelfAccount(Base):
+    """Per-user Audiobookshelf connection: its address and an API token
+    (encrypted like the Jellyfin key), used to add podcast feeds there and to
+    sync listening progress with the Watch tab."""
+
+    __tablename__ = "audiobookshelf_accounts"
+    __table_args__ = (UniqueConstraint("user_id", name="uq_audiobookshelf_account_user"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    base_url: Mapped[str] = mapped_column(String(512))
+    token_encrypted: Mapped[bytes] = mapped_column(LargeBinary)
+    last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AudiobookshelfProgress(Base):
+    """What the Watch tab and Audiobookshelf last agreed a video's progress was
+    (``services.audiobookshelf_sync``), so the next sync can tell which side has
+    moved since. ``position_seconds`` is NULL when neither had a resume point;
+    ``finished`` is Audiobookshelf's finished flag."""
+
+    __tablename__ = "audiobookshelf_progress"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    video_key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    position_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    finished: Mapped[bool] = mapped_column(Boolean, server_default=text("false"), default=False)
+
+
 class CategoryPlaylist(Base):
     """Maps a category to the Jellyfin playlist mirroring it.
 
@@ -530,6 +561,21 @@ class WatchProgress(Base):
     # As the player reported it; NULL when it didn't know yet.
     duration_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class WatchProgressEnd(Base):
+    """How and when a video's resume point last went away: played to the end
+    (``finished``), or moved back to the start. Kept so a sync can tell the two
+    apart, since both leave no ``WatchProgress`` row (see
+    ``services.watch.save_progress``). Saving a new resume point deletes it.
+    """
+
+    __tablename__ = "watch_progress_ends"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    video_key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    finished: Mapped[bool] = mapped_column(Boolean)
+    ended_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class FreshRssAccount(Base):

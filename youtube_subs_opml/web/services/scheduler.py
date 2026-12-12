@@ -138,6 +138,22 @@ def sync_freshrss(user_id: int | None = None) -> None:
         db.close()
 
 
+@tracer.start_as_current_span("job sync_audiobookshelf")
+def sync_audiobookshelf() -> None:
+    """Scheduled job: sync listening progress with Audiobookshelf. A no-op for
+    users without an Audiobookshelf account."""
+    from .audiobookshelf_sync import sync_all
+
+    db = get_session_factory()()
+    try:
+        sync_all(db)
+    except Exception:  # noqa: BLE001  (record_failure logs it)
+        record_failure(logger, "Audiobookshelf sync failed")
+        db.rollback()
+    finally:
+        db.close()
+
+
 def sync_freshrss_soon(user_id: int, delay_seconds: float = 3) -> None:
     """Schedule a one-off FreshRSS sync for ``user_id``, to push a watched change
     made here without waiting for the interval. A burst of changes (marking a
@@ -195,6 +211,15 @@ def start_scheduler() -> None:
         "interval",
         minutes=freshrss_interval,
         id="sync_freshrss",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        sync_audiobookshelf,
+        "interval",
+        minutes=settings.audiobookshelf_sync_interval_minutes,
+        id="sync_audiobookshelf",
         replace_existing=True,
         max_instances=1,
         coalesce=True,
