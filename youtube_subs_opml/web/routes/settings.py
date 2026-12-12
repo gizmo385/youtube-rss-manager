@@ -15,9 +15,23 @@ from ..config import get_settings
 from ..db import get_db
 from ..deps import get_current_user, get_optional_user
 from ..forms import FormValues, form_text, form_texts
-from ..models import Category, FreshRssAccount, FreshRssItem, JellyfinAccount, OpmlToken, User, YoutubeAccount
+from ..models import (
+    AudiobookshelfAccount,
+    AudiobookshelfProgress,
+    Category,
+    FreshRssAccount,
+    FreshRssItem,
+    JellyfinAccount,
+    OpmlToken,
+    User,
+    YoutubeAccount,
+)
 from ..services import branding, sponsorblock
 from ..services import downloads as downloads_service
+from ..services.audiobookshelf import AudiobookshelfError
+from ..services.audiobookshelf_sync import add_feed
+from ..services.audiobookshelf_sync import client_for as audiobookshelf_client
+from ..services.audiobookshelf_sync import sync_one as sync_audiobookshelf_one
 from ..services.crypto import decrypt_token, encrypt_token
 from ..services.freshrss_sync import client_for, sync_one
 from ..services.jellyfin import JellyfinClient
@@ -103,6 +117,9 @@ def settings_page(
     tab: str | None = None,
     jellyfin_test: str | None = None,
     jellyfin_sync: str | None = None,
+    audiobookshelf_test: str | None = None,
+    audiobookshelf_sync: str | None = None,
+    audiobookshelf_add: str | None = None,
     freshrss_test: str | None = None,
     freshrss_sync: str | None = None,
     dl: str | None = None,
@@ -117,6 +134,9 @@ def settings_page(
     categories = db.execute(select(Category).where(Category.user_id == user.id).order_by(Category.name)).scalars().all()
 
     jellyfin = db.execute(select(JellyfinAccount).where(JellyfinAccount.user_id == user.id)).scalar_one_or_none()
+    audiobookshelf = db.execute(
+        select(AudiobookshelfAccount).where(AudiobookshelfAccount.user_id == user.id)
+    ).scalar_one_or_none()
     freshrss = db.execute(select(FreshRssAccount).where(FreshRssAccount.user_id == user.id)).scalar_one_or_none()
 
     settings = get_settings()
@@ -138,6 +158,10 @@ def settings_page(
         "jellyfin": jellyfin,
         "jellyfin_test": jellyfin_test,
         "jellyfin_sync": jellyfin_sync,
+        "audiobookshelf": audiobookshelf,
+        "audiobookshelf_test": audiobookshelf_test,
+        "audiobookshelf_sync": audiobookshelf_sync,
+        "audiobookshelf_add": audiobookshelf_add,
         "freshrss": freshrss,
         "freshrss_test": freshrss_test,
         "freshrss_sync": freshrss_sync,
@@ -359,6 +383,110 @@ def sync_jellyfin_now(
         db.rollback()
         return RedirectResponse("/settings?jellyfin_sync=fail", status_code=303)
     return RedirectResponse("/settings?jellyfin_sync=ok", status_code=303)
+
+
+def _audiobookshelf_account(db: Session, user: User) -> AudiobookshelfAccount | None:
+    return db.execute(
+        select(AudiobookshelfAccount).where(AudiobookshelfAccount.user_id == user.id)
+    ).scalar_one_or_none()
+
+
+@router.post("/settings/audiobookshelf")
+async def update_audiobookshelf(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> RedirectResponse:
+    """Save the user's Audiobookshelf connection. Like the Jellyfin key, the
+    token is write-only: blank on an existing account keeps the stored one."""
+    form = await request.form()
+    base_url = (form_text(form, "base_url") or "").strip()
+    token = (form_text(form, "token") or "").strip()
+
+    if not base_url:
+        raise HTTPException(status_code=400, detail="Audiobookshelf URL is required")
+
+    account = _audiobookshelf_account(db, user)
+    if account is None:
+        if not token:
+            raise HTTPException(status_code=400, detail="An API token is required")
+        db.add(AudiobookshelfAccount(user_id=user.id, base_url=base_url, token_encrypted=encrypt_token(token)))
+    else:
+        if account.base_url != base_url or token:
+            account.last_verified_at = None
+        account.base_url = base_url
+        if token:
+            account.token_encrypted = encrypt_token(token)
+    db.commit()
+    return RedirectResponse("/settings", status_code=303)
+
+
+@router.post("/settings/audiobookshelf/delete")
+def delete_audiobookshelf(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> RedirectResponse:
+    """Disconnect Audiobookshelf: stop syncing and forget what was agreed.
+    Progress on both sides is left as it is."""
+    account = _audiobookshelf_account(db, user)
+    if account is not None:
+        db.delete(account)
+    db.execute(delete(AudiobookshelfProgress).where(AudiobookshelfProgress.user_id == user.id))
+    db.commit()
+    return RedirectResponse("/settings", status_code=303)
+
+
+@router.post("/settings/audiobookshelf/test")
+def test_audiobookshelf(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> RedirectResponse:
+    account = _audiobookshelf_account(db, user)
+    if account is None:
+        return RedirectResponse("/settings?audiobookshelf_test=missing", status_code=303)
+    if audiobookshelf_client(account).verify():
+        account.last_verified_at = func.now()
+        db.commit()
+        return RedirectResponse("/settings?audiobookshelf_test=ok", status_code=303)
+    return RedirectResponse("/settings?audiobookshelf_test=fail", status_code=303)
+
+
+@router.post("/settings/audiobookshelf/sync")
+def sync_audiobookshelf_now(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> RedirectResponse:
+    """Sync listening progress now rather than at the next interval."""
+    if _audiobookshelf_account(db, user) is None:
+        return RedirectResponse("/settings?audiobookshelf_sync=missing", status_code=303)
+    try:
+        sync_audiobookshelf_one(db, user.id)
+    except Exception:
+        logger.exception("Manual Audiobookshelf sync failed for user %s", user.id)
+        db.rollback()
+        return RedirectResponse("/settings?audiobookshelf_sync=fail", status_code=303)
+    return RedirectResponse("/settings?audiobookshelf_sync=ok", status_code=303)
+
+
+@router.post("/settings/audiobookshelf/add-feed")
+async def add_audiobookshelf_feed(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> RedirectResponse:
+    """Add one of the user's podcast feeds (``slug``: a category's; blank: all
+    channels') to Audiobookshelf as a podcast."""
+    form = await request.form()
+    slug = (form_text(form, "slug") or "").strip() or None
+    account = _audiobookshelf_account(db, user)
+    if account is None:
+        return RedirectResponse("/settings?audiobookshelf_add=missing", status_code=303)
+    try:
+        outcome = add_feed(db, user, audiobookshelf_client(account), slug)
+    except AudiobookshelfError:
+        logger.exception("Adding a feed to Audiobookshelf failed for user %s", user.id)
+        return RedirectResponse("/settings?audiobookshelf_add=fail", status_code=303)
+    return RedirectResponse(f"/settings?audiobookshelf_add={outcome}", status_code=303)
 
 
 @router.post("/settings/freshrss")

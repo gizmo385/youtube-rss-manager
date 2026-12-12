@@ -454,6 +454,10 @@ class JellyfinAccount(Base):
 
 
 class AudiobookshelfAccount(Base):
+    """Per-user Audiobookshelf connection: its address and an API token
+    (encrypted like the Jellyfin key), used to add podcast feeds there and to
+    sync listening progress with the Watch tab."""
+
     __tablename__ = "audiobookshelf_accounts"
     __table_args__ = (UniqueConstraint("user_id", name="uq_audiobookshelf_account_user"),)
 
@@ -467,6 +471,11 @@ class AudiobookshelfAccount(Base):
 
 
 class AudiobookshelfProgress(Base):
+    """What the Watch tab and Audiobookshelf last agreed a video's progress was
+    (``services.audiobookshelf_sync``), so the next sync can tell which side has
+    moved since. ``position_seconds`` is NULL when neither had a resume point;
+    ``finished`` is Audiobookshelf's finished flag."""
+
     __tablename__ = "audiobookshelf_progress"
 
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)

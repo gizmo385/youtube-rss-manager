@@ -1,4 +1,23 @@
-"""Audiobookshelf sync (transcribed from the patch for review)."""
+"""Adding podcast feeds to Audiobookshelf, and two-way listening-progress sync
+between it and the Watch tab.
+
+A podcast feed's episode is a video: its GUID and its enclosure URL
+(``/media/{token}/{video_id}.m4a``) both carry the video id, which is also the
+Watch tab's key for it. Each run, per user:
+
+1. List the user's podcasts in Audiobookshelf that came from this app's feeds
+   (the feed URL has the user's podcast token), and map each episode to its video.
+2. For each video with progress on either side, compare both with what they
+   agreed on last time (``AudiobookshelfProgress``). The side that moved wins;
+   if both did, the more recently updated one.
+
+Positions within ``TOLERANCE`` seconds count as equal, so a position that was just
+copied across doesn't bounce back. Finished in Audiobookshelf marks the video
+watched here and drops its resume point; a resume point that disappears here
+(finished in the player) marks it finished there. Positions are the same
+timeline only if the episode's audio is the video uncut, so with SponsorBlock
+removing segments from podcasts they drift apart.
+"""
 
 from __future__ import annotations
 
@@ -50,6 +69,8 @@ def feed_url(token: str, slug: str | None) -> str:
 
 
 def add_feed(db: Session, user: User, client: AudiobookshelfClient, slug: str | None) -> str:
+    """Add the user's podcast feed (a category's, or all channels') to
+    Audiobookshelf. Returns ``"added"`` or ``"exists"``."""
     token = db.execute(select(OpmlToken.token).where(OpmlToken.user_id == user.id)).scalar_one_or_none()
     if token is None:
         raise AudiobookshelfError("generate a podcast token first")
@@ -101,6 +122,7 @@ def _sync_user(db: Session, user_id: int, client: AudiobookshelfClient) -> SyncR
 
     folder = client.podcast_folder()
     prefix = f"{get_settings().base_url.rstrip('/')}/podcast/{token}/"
+    # (item id, episode id) -> (video id, episode's duration in Audiobookshelf)
     episodes: dict[tuple[str, str], tuple[str, float | None]] = {}
     for item_id, url in client.podcasts(folder.library_id).items():
         if not url.startswith(prefix):
@@ -147,6 +169,8 @@ def _sync_user(db: Session, user_id: int, client: AudiobookshelfClient) -> SyncR
         if not r_moved and not l_moved:
             continue
         if r_moved and l_moved:
+            # A resume point that's gone here was finished here, which is as
+            # recent as it gets.
             l_at = _timestamp(row.updated_at) if row else float("inf")
             take_remote = (r.last_update if r else 0) >= l_at
         else:
@@ -167,6 +191,7 @@ def _sync_user(db: Session, user_id: int, client: AudiobookshelfClient) -> SyncR
         else:
             duration = (row.duration_seconds if row else None) or ep_duration or (r.duration if r else 0) or 0
             if l_pos is None:
+                # The resume point went away here: the video was finished in the player.
                 client.set_progress(item_id, ep_id, current_time=duration, duration=duration, finished=True)
                 state = (None, True)
             else:

@@ -1,4 +1,22 @@
-"""Audiobookshelf API client (transcribed from the patch for review)."""
+"""Audiobookshelf API client: add podcast feeds, read and write listening progress.
+
+Auth is an API token from Audiobookshelf (a user's token, or an API key from
+Settings → API Keys), sent as ``Authorization: Bearer <token>`` and encrypted
+at rest like the other integrations' secrets. Adding a podcast needs an admin.
+
+Endpoint shapes checked against the Audiobookshelf server source (December 2026):
+
+- ``GET /api/me`` is the token's user, with ``mediaProgress`` (``libraryItemId``,
+  ``episodeId``, ``currentTime``, ``duration``, ``isFinished``, ``lastUpdate`` in
+  epoch milliseconds).
+- ``PATCH /api/me/progress/{libraryItemId}/{episodeId}`` takes ``currentTime``,
+  ``duration``, ``progress`` and ``isFinished``.
+- ``GET /api/libraries/{id}/items?limit=0`` lists every item, each with
+  ``media.metadata.feedUrl``; ``GET /api/items/{id}?expanded=1`` adds the
+  episodes, each with its ``enclosure.url``.
+- ``POST /api/podcasts`` needs ``libraryId``, ``folderId``, a ``path`` inside that
+  folder and ``media.metadata`` (title, feedUrl, ...).
+"""
 
 from __future__ import annotations
 
@@ -11,6 +29,7 @@ logger = logging.getLogger(__name__)
 
 _TIMEOUT = 30.0
 
+# Hourly, so new episodes arrive without anyone opening Audiobookshelf.
 AUTO_DOWNLOAD_SCHEDULE = "0 * * * *"
 
 
@@ -66,6 +85,7 @@ class AudiobookshelfClient:
         return self._request("GET", "/api/me").json()
 
     def verify(self) -> bool:
+        """Cheap credential check for the settings page."""
         try:
             self.me()
             return True
@@ -76,6 +96,7 @@ class AudiobookshelfClient:
         return self.me().get("type") in ("admin", "root")
 
     def podcast_folder(self) -> Folder:
+        """The first folder of the first podcast library."""
         libraries = self._request("GET", "/api/libraries").json().get("libraries", [])
         for lib in libraries:
             if lib.get("mediaType") == "podcast" and lib.get("folders"):
@@ -84,6 +105,7 @@ class AudiobookshelfClient:
         raise AudiobookshelfError("no podcast library found: create one in Audiobookshelf first")
 
     def podcasts(self, library_id: str) -> dict[str, str]:
+        """Map ``library item id -> feed URL`` for every podcast in the library."""
         data = self._request("GET", f"/api/libraries/{library_id}/items", params={"limit": 0}).json()
         return {
             r["id"]: (r.get("media", {}).get("metadata", {}).get("feedUrl") or "")
@@ -133,6 +155,8 @@ class AudiobookshelfClient:
         )
 
     def create_podcast(self, folder: Folder, *, title: str, feed_url: str, author: str, description: str) -> str:
+        """Add a podcast that follows ``feed_url`` and fetches its episodes
+        (hourly, and now). Returns the library item id."""
         path = f"{folder.path.rstrip('/')}/{_safe_dirname(title)}"
         body = {
             "libraryId": folder.library_id,
@@ -146,6 +170,7 @@ class AudiobookshelfClient:
         }
         item_id = self._request("POST", "/api/podcasts", json=body).json()["id"]
         try:
+            # Fetch what's in the feed now rather than at the next hour.
             self._request("GET", f"/api/podcasts/{item_id}/checknew", params={"limit": 25})
         except AudiobookshelfError:
             logger.warning("Audiobookshelf podcast %s added, but the first episode check failed", item_id, exc_info=True)

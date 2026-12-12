@@ -178,37 +178,3 @@ def test_add_feed_is_idempotent_and_names_categories(db):
     with pytest.raises(AudiobookshelfError):
         sync.add_feed(db, user, abs_, "nope")
 
-
-# --- Review probes (not part of Chris's patch) -----------------------------
-
-
-def _two_feeds() -> FakeAbs:
-    """vid1 in both the all-channels podcast and a category's podcast, as the
-    settings page's two "Add to Audiobookshelf" buttons would set up."""
-    abs_ = FakeAbs()
-    abs_.items["li_2"] = f"{BASE}/podcast/{TOKEN}/science.xml"
-    abs_.eps["li_2"] = [Episode("ep2_vid1", f"{BASE}/media/{TOKEN}/vid1.m4a", 600.0)]
-    return abs_
-
-
-def test_probe_two_feeds_listening_in_one(db):
-    abs_ = _two_feeds()
-    abs_.listen("vid1", 120)  # in the all-channels podcast
-    sync.sync_user(db, USER, abs_)
-    row = db.get(WatchProgress, (USER, "vid1"))
-    other = abs_.prog.get(("li_2", "ep2_vid1"))
-    print("after 1st sync: local", row and row.position_seconds, "| other podcast", other)
-    sync.sync_user(db, USER, abs_)
-    row = db.get(WatchProgress, (USER, "vid1"))
-    print("after 2nd sync: local", row and row.position_seconds)
-    assert row is not None and row.position_seconds == 120
-    assert not (other and other.finished)
-
-
-def test_probe_rewinding_to_the_start_in_the_player(db):
-    abs_ = FakeAbs()
-    abs_.listen("vid1", 300)
-    sync.sync_user(db, USER, abs_)
-    sync.save_progress(db.get(User, USER), db, "vid1", 3, 600)  # restarted from the top
-    sync.sync_user(db, USER, abs_)
-    assert not abs_.prog[(ITEM, "ep_vid1")].finished
