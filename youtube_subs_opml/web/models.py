@@ -465,6 +465,9 @@ class AudiobookshelfAccount(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     base_url: Mapped[str] = mapped_column(String(512))
     token_encrypted: Mapped[bytes] = mapped_column(LargeBinary)
+    # The podcast library feeds go in and are synced from; None is the first
+    # one the token's user can open. One per person when several people use it.
+    library_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

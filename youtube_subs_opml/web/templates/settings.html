@@ -334,6 +334,16 @@
                    placeholder="{% if audiobookshelf %}•••••• (blank keeps current){% else %}Settings → API Keys (admin){% endif %}"
                    {% if not audiobookshelf %}required{% endif %}>
           </label>
+          {% if audiobookshelf_libraries %}
+          <label class="field">
+            <span class="field-label">Podcast library</span>
+            <select name="library_id">
+              {% for lib in audiobookshelf_libraries %}
+              <option value="{{ lib.id }}"{% if audiobookshelf.library_id == lib.id or (not audiobookshelf.library_id and loop.first) %} selected{% endif %}>{{ lib.name }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          {% endif %}
         </div>
         <div class="form-actions">
           <button type="submit" class="btn-primary">Save connection</button>
@@ -346,6 +356,7 @@
       </form>
       <p class="help-text" style="margin:10px 0 0">
         Add a feed to Audiobookshelf with its button under Podcast Feeds, which needs a podcast library there and an admin token.
+        Feeds go in the podcast library chosen above, and progress syncs from it; when several people use Audiobookshelf, give each their own library.
         Where you stop listening there shows up as a resume point on the Watch tab, and the other way round, within a couple of minutes.
         Audiobookshelf must be able to reach <code class="mono">{{ base_url }}</code>.
       </p>
@@ -487,6 +498,8 @@
       <p class="status-inline ok" role="status" style="margin:0 0 10px"><span class="dot"></span>Added to Audiobookshelf. Episodes appear as it downloads them.</p>
       {% elif audiobookshelf_add == 'exists' %}
       <p class="status-inline ok" role="status" style="margin:0 0 10px"><span class="dot"></span>Already in Audiobookshelf.</p>
+      {% elif audiobookshelf_add == 'not_admin' %}
+      <p class="status-inline fail" role="alert" style="margin:0 0 10px"><span class="dot"></span>Audiobookshelf refused: only admins can add podcasts. Make the API key's user an admin there (Settings → Users), or use an admin's key.</p>
       {% elif audiobookshelf_add == 'fail' %}
       <p class="status-inline fail" role="alert" style="margin:0 0 10px"><span class="dot"></span>Couldn't add it — check the connection (and that it has a podcast library and an admin token).</p>
       {% endif %}
@@ -494,7 +507,9 @@
         <span class="url-label">All channels</span>
         <code class="mono">{{ base_url }}/podcast/{{ opml_token.token }}/all.xml</code>
         <button type="button" class="btn btn-sm" onclick="copyUrl(this, '{{ base_url }}/podcast/{{ opml_token.token }}/all.xml')">Copy</button>
-        {% if audiobookshelf %}
+        {% if audiobookshelf_feeds is not none and '' in audiobookshelf_feeds %}
+        <span class="status-inline ok"><span class="dot"></span>In Audiobookshelf</span>
+        {% elif audiobookshelf %}
         <form method="post" action="/settings/audiobookshelf/add-feed" style="display:inline"><button type="submit" class="btn btn-sm">Add to Audiobookshelf</button></form>
         {% endif %}
       </div>
@@ -503,7 +518,9 @@
         <span class="url-label">{{ cat.name }}</span>
         <code class="mono">{{ base_url }}/podcast/{{ opml_token.token }}/{{ cat.slug }}.xml</code>
         <button type="button" class="btn btn-sm" onclick="copyUrl(this, '{{ base_url }}/podcast/{{ opml_token.token }}/{{ cat.slug }}.xml')">Copy</button>
-        {% if audiobookshelf %}
+        {% if audiobookshelf_feeds is not none and cat.slug in audiobookshelf_feeds %}
+        <span class="status-inline ok"><span class="dot"></span>In Audiobookshelf</span>
+        {% elif audiobookshelf %}
         <form method="post" action="/settings/audiobookshelf/add-feed" style="display:inline"><input type="hidden" name="slug" value="{{ cat.slug }}"><button type="submit" class="btn btn-sm">Add to Audiobookshelf</button></form>
         {% endif %}
       </div>

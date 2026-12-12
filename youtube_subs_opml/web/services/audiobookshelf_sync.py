@@ -81,8 +81,11 @@ class SyncResult:
     pushed: int = 0
 
 
-def client_for(account: AudiobookshelfAccount) -> AudiobookshelfClient:
-    return AudiobookshelfClient(base_url=account.base_url, token=decrypt_token(account.token_encrypted))
+def client_for(account: AudiobookshelfAccount, timeout: float | None = None) -> AudiobookshelfClient:
+    client = AudiobookshelfClient(base_url=account.base_url, token=decrypt_token(account.token_encrypted))
+    if timeout is not None:
+        client.timeout = timeout
+    return client
 
 
 def video_id_of(enclosure_url: str, token: str) -> str | None:
@@ -94,9 +97,18 @@ def feed_url(token: str, slug: str | None) -> str:
     return f"{get_settings().base_url.rstrip('/')}/podcast/{token}/{slug or 'all'}.xml"
 
 
-def add_feed(db: Session, user: User, client: AudiobookshelfApi, slug: str | None) -> str:
-    """Add the user's podcast feed (a category's, or all channels') to
-    Audiobookshelf. Returns ``"added"`` or ``"exists"``."""
+def owner_label(user: User) -> str:
+    """Who a podcast's folder belongs to, so two people's "Archived videos"
+    don't land in the same folder when their libraries share one."""
+    return user.display_name or (user.email or "").split("@")[0] or f"user {user.id}"
+
+
+def add_feed(
+    db: Session, user: User, client: AudiobookshelfApi, slug: str | None, library_id: str | None = None
+) -> str:
+    """Add the user's podcast feed (a category's, or all channels') to their
+    Audiobookshelf podcast library (``library_id``, or the first one they can
+    open). Returns ``"added"`` or ``"exists"``."""
     token = db.execute(select(OpmlToken.token).where(OpmlToken.user_id == user.id)).scalar_one_or_none()
     if token is None:
         raise AudiobookshelfError("generate a podcast token first")
@@ -111,7 +123,7 @@ def add_feed(db: Session, user: User, client: AudiobookshelfApi, slug: str | Non
         title, description = "Archived videos", "Audio from your archived YouTube subscriptions."
     url = feed_url(token, slug)
 
-    folder = client.podcast_folder()
+    folder = client.podcast_folder(library_id)
     if url in client.podcasts(folder.library_id).values():
         return "exists"
     client.create_podcast(
@@ -120,6 +132,7 @@ def add_feed(db: Session, user: User, client: AudiobookshelfApi, slug: str | Non
         feed_url=url,
         author=user.display_name or "YouTube Archive",
         description=description,
+        dirname=f"{title} ({owner_label(user)})",
     )
     return "added"
 
@@ -206,19 +219,19 @@ def _state(p: Progress | None, cuts: list[Range]) -> tuple[int | None, bool]:
     return (pos if p.current_time >= RESUME_MIN_SECONDS else None), False
 
 
-def sync_user(db: Session, user_id: int, client: AudiobookshelfApi) -> SyncResult:
+def sync_user(db: Session, user_id: int, client: AudiobookshelfApi, library_id: str | None = None) -> SyncResult:
     with _user_locks[user_id]:
-        return _sync_user(db, user_id, client)
+        return _sync_user(db, user_id, client, library_id)
 
 
-def _sync_user(db: Session, user_id: int, client: AudiobookshelfApi) -> SyncResult:
+def _sync_user(db: Session, user_id: int, client: AudiobookshelfApi, library_id: str | None) -> SyncResult:
     result = SyncResult()
     user = db.get(User, user_id)
     token = db.execute(select(OpmlToken.token).where(OpmlToken.user_id == user_id)).scalar_one_or_none()
     if user is None or token is None:
         return result
 
-    folder = client.podcast_folder()
+    folder = client.podcast_folder(library_id)
     prefix = f"{get_settings().base_url.rstrip('/')}/podcast/{token}/"
     # video id -> [(item id, episode id, episode's duration in Audiobookshelf)]
     found: dict[str, list[tuple[str, str, float | None]]] = {}
@@ -340,7 +353,7 @@ def sync_one(db: Session, user_id: int) -> SyncResult | None:
     ).scalar_one_or_none()
     if account is None:
         return None
-    result = sync_user(db, user_id, client_for(account))
+    result = sync_user(db, user_id, client_for(account), account.library_id)
     account.last_synced_at = datetime.now(UTC)
     db.commit()
     return result
