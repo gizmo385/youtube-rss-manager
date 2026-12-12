@@ -119,13 +119,17 @@ def add_feed(
         if category is None:
             raise AudiobookshelfError("no such category")
         title, description = category.name, f"Audio from your archived '{category.name}' subscriptions."
+        category_id: int | None = category.id
     else:
         title, description = "Archived videos", "Audio from your archived YouTube subscriptions."
+        category_id = None
     url = feed_url(token, slug)
 
     folder = client.podcast_folder(library_id)
     if url in client.podcasts(folder.library_id).values():
         return "exists"
+    from ..routes.podcast import feed_cover_url  # here, not at the top: services sit below routes
+
     client.create_podcast(
         folder,
         title=title,
@@ -133,6 +137,7 @@ def add_feed(
         author=user.display_name or "YouTube Archive",
         description=description,
         dirname=f"{title} ({owner_label(user)})",
+        image_url=feed_cover_url(db, user, token, category_id),
     )
     return "added"
 

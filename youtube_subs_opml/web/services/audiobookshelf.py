@@ -97,7 +97,15 @@ class AudiobookshelfApi(Protocol):
     ) -> None: ...
 
     def create_podcast(
-        self, folder: Folder, *, title: str, feed_url: str, author: str, description: str, dirname: str | None = None
+        self,
+        folder: Folder,
+        *,
+        title: str,
+        feed_url: str,
+        author: str,
+        description: str,
+        dirname: str | None = None,
+        image_url: str = "",
     ) -> str: ...
 
 
@@ -205,19 +213,34 @@ class AudiobookshelfClient:
         )
 
     def create_podcast(
-        self, folder: Folder, *, title: str, feed_url: str, author: str, description: str, dirname: str | None = None
+        self,
+        folder: Folder,
+        *,
+        title: str,
+        feed_url: str,
+        author: str,
+        description: str,
+        dirname: str | None = None,
+        image_url: str = "",
     ) -> str:
         """Add a podcast that follows ``feed_url`` and fetches its episodes
         (hourly, and now: the newest ``BACKFILL_EPISODES`` of the feed's back
         catalog). It goes in ``dirname`` (default: the title) under the folder.
-        Returns the library item id."""
+        Audiobookshelf takes the cover from ``image_url`` here, once, rather
+        than from the feed. Returns the library item id."""
         path = f"{folder.path.rstrip('/')}/{_safe_dirname(dirname or title)}"
         body = {
             "libraryId": folder.library_id,
             "folderId": folder.folder_id,
             "path": path,
             "media": {
-                "metadata": {"title": title, "author": author, "description": description, "feedUrl": feed_url},
+                "metadata": {
+                    "title": title,
+                    "author": author,
+                    "description": description,
+                    "feedUrl": feed_url,
+                    **({"imageUrl": image_url} if image_url.startswith("http") else {}),
+                },
                 "autoDownloadEpisodes": True,
                 "autoDownloadSchedule": AUTO_DOWNLOAD_SCHEDULE,
             },

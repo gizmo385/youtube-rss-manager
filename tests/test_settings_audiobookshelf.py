@@ -98,3 +98,25 @@ def test_a_non_admin_token_says_so(app_db, monkeypatch):
     monkeypatch.setattr(settings, "add_feed", refuse)
     resp = client.post("/settings/audiobookshelf/add-feed", data={}, follow_redirects=False)
     assert resp.headers["location"] == "/settings?audiobookshelf_add=not_admin"
+
+
+def test_adding_a_feed_leaves_the_event_loop_free(app_db, monkeypatch):
+    """Audiobookshelf fetches the feed back from this app before it answers, so
+    the add must run off the event loop or that fetch can't be served."""
+    import asyncio
+
+    client, _ = app_db
+    seen = {}
+
+    def add(*args, **kwargs):
+        try:
+            asyncio.get_running_loop()
+            seen["on_loop"] = True
+        except RuntimeError:
+            seen["on_loop"] = False
+        return "added"
+
+    monkeypatch.setattr(settings, "add_feed", add)
+    resp = client.post("/settings/audiobookshelf/add-feed", data={}, follow_redirects=False)
+    assert resp.headers["location"] == "/settings?audiobookshelf_add=added"
+    assert seen == {"on_loop": False}

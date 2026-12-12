@@ -257,6 +257,13 @@ def _cover_url(settings, items: list[dict]) -> str:
     return items[0]["image_url"] if items else ""
 
 
+def feed_cover_url(db: Session, user: User, token: str, category_id: int | None) -> str:
+    """The artwork the feed (all channels', or a category's) shows, for a
+    podcast app that takes it at subscribe time rather than from the feed."""
+    settings = get_settings()
+    return _cover_url(settings, _podcast_items(db, user, settings.base_url, token, category_id))
+
+
 @router.get("/podcast/{token}/all.xml")
 def podcast_all(token: str, db: Session = Depends(get_db)) -> Response:
     """Podcast feed spanning every subscribed channel's archived audio."""

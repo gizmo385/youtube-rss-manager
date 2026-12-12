@@ -335,6 +335,20 @@ button { font-family: inherit; }
 
 .btn-sm { font-size: 11px; padding: 4px 8px; }
 
+/* A button whose form is on its way: a small spinner before the label. */
+.btn.is-busy { cursor: progress; opacity: .8; white-space: nowrap; }
+.btn.is-busy::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: btnspin .8s linear infinite;
+}
+@keyframes btnspin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .btn.is-busy::before { animation: none; } }
+
 .btn-primary {
   background: var(--accent);
   border: 0;
