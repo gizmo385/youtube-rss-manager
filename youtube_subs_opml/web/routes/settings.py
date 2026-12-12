@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData
 
 from ...downloader.naming import CANONICAL_SUBDIR, LIBRARIES_SUBDIR
@@ -526,7 +527,10 @@ async def add_audiobookshelf_feed(
     if account is None:
         return RedirectResponse("/settings?audiobookshelf_add=missing", status_code=303)
     try:
-        outcome = add_feed(db, user, audiobookshelf_client(account), slug, account.library_id)
+        # In a worker thread, not on the event loop: Audiobookshelf answers the
+        # episode check only after fetching the feed back from this app, which
+        # a blocked loop can't serve, so it would time out (30 s) with nothing.
+        outcome = await run_in_threadpool(add_feed, db, user, audiobookshelf_client(account), slug, account.library_id)
     except AudiobookshelfError as exc:
         logger.exception("Adding a feed to Audiobookshelf failed for user %s", user.id)
         # Audiobookshelf lets only admins add podcasts.
