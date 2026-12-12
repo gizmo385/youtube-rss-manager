@@ -31,6 +31,7 @@ from ..services import downloads as downloads_service
 from ..services.audiobookshelf import AudiobookshelfError
 from ..services.audiobookshelf_sync import add_feed
 from ..services.audiobookshelf_sync import client_for as audiobookshelf_client
+from ..services.audiobookshelf_sync import feed_url as audiobookshelf_feed_url
 from ..services.audiobookshelf_sync import sync_one as sync_audiobookshelf_one
 from ..services.crypto import decrypt_token, encrypt_token
 from ..services.freshrss_sync import client_for, sync_one
@@ -139,6 +140,15 @@ def settings_page(
     ).scalar_one_or_none()
     freshrss = db.execute(select(FreshRssAccount).where(FreshRssAccount.user_id == user.id)).scalar_one_or_none()
 
+    abs_libraries, abs_feed_urls = _audiobookshelf_state(audiobookshelf)
+    abs_feeds = None
+    if abs_feed_urls is not None and opml_token is not None:
+        abs_feeds = {
+            slug
+            for slug in ["", *(c.slug for c in categories)]
+            if audiobookshelf_feed_url(opml_token.token, slug or None) in abs_feed_urls
+        }
+
     settings = get_settings()
     # The subtree an admin points this user's Jellyfin library at. The relative
     # subpath is the only structure the app imposes; the absolute path just shows
@@ -162,6 +172,11 @@ def settings_page(
         "audiobookshelf_test": audiobookshelf_test,
         "audiobookshelf_sync": audiobookshelf_sync,
         "audiobookshelf_add": audiobookshelf_add,
+        # Podcast libraries the token's user can open (None: couldn't ask), and
+        # which of this user's podcast feeds are already in the chosen one,
+        # keyed by category slug ("" for all channels).
+        "audiobookshelf_libraries": abs_libraries,
+        "audiobookshelf_feeds": abs_feeds,
         "freshrss": freshrss,
         "freshrss_test": freshrss_test,
         "freshrss_sync": freshrss_sync,
@@ -385,6 +400,26 @@ def sync_jellyfin_now(
     return RedirectResponse("/settings?jellyfin_sync=ok", status_code=303)
 
 
+def _audiobookshelf_state(account: AudiobookshelfAccount | None) -> tuple[list | None, set[str] | None]:
+    """The podcast libraries Audiobookshelf offers this account, and the feed
+    URLs already in its chosen library. ``None`` for what it couldn't answer,
+    so the page still renders (with every "Add" button) when it's down."""
+    if account is None:
+        return None, None
+    client = audiobookshelf_client(account, timeout=5.0)
+    try:
+        libraries = client.libraries()
+    except AudiobookshelfError:
+        logger.warning("Couldn't list Audiobookshelf libraries for the settings page", exc_info=True)
+        return None, None
+    try:
+        folder = client.podcast_folder(account.library_id)
+        feeds = set(client.podcasts(folder.library_id).values())
+    except AudiobookshelfError:
+        feeds = None
+    return libraries, feeds
+
+
 def _audiobookshelf_account(db: Session, user: User) -> AudiobookshelfAccount | None:
     return db.execute(
         select(AudiobookshelfAccount).where(AudiobookshelfAccount.user_id == user.id)
@@ -402,6 +437,7 @@ async def update_audiobookshelf(
     form = await request.form()
     base_url = (form_text(form, "base_url") or "").strip()
     token = (form_text(form, "token") or "").strip()
+    library_id = (form_text(form, "library_id") or "").strip() or None
 
     if not base_url:
         raise HTTPException(status_code=400, detail="Audiobookshelf URL is required")
@@ -410,10 +446,18 @@ async def update_audiobookshelf(
     if account is None:
         if not token:
             raise HTTPException(status_code=400, detail="An API token is required")
-        db.add(AudiobookshelfAccount(user_id=user.id, base_url=base_url, token_encrypted=encrypt_token(token)))
+        db.add(
+            AudiobookshelfAccount(
+                user_id=user.id, base_url=base_url, token_encrypted=encrypt_token(token), library_id=library_id
+            )
+        )
     else:
         if account.base_url != base_url or token:
             account.last_verified_at = None
+        if account.base_url != base_url:
+            account.library_id = None  # another server's library ids mean nothing
+        elif "library_id" in form:
+            account.library_id = library_id
         account.base_url = base_url
         if token:
             account.token_encrypted = encrypt_token(token)
@@ -482,10 +526,12 @@ async def add_audiobookshelf_feed(
     if account is None:
         return RedirectResponse("/settings?audiobookshelf_add=missing", status_code=303)
     try:
-        outcome = add_feed(db, user, audiobookshelf_client(account), slug)
-    except AudiobookshelfError:
+        outcome = add_feed(db, user, audiobookshelf_client(account), slug, account.library_id)
+    except AudiobookshelfError as exc:
         logger.exception("Adding a feed to Audiobookshelf failed for user %s", user.id)
-        return RedirectResponse("/settings?audiobookshelf_add=fail", status_code=303)
+        # Audiobookshelf lets only admins add podcasts.
+        outcome = "not_admin" if exc.status == 403 else "fail"
+        return RedirectResponse(f"/settings?audiobookshelf_add={outcome}", status_code=303)
     return RedirectResponse(f"/settings?audiobookshelf_add={outcome}", status_code=303)
 
 

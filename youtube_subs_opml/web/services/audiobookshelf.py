@@ -15,7 +15,14 @@ Endpoint shapes checked against the Audiobookshelf server source (December 2026)
   ``media.metadata.feedUrl``; ``GET /api/items/{id}?expanded=1`` adds the
   episodes, each with its ``enclosure.url``.
 - ``POST /api/podcasts`` needs ``libraryId``, ``folderId``, a ``path`` inside that
-  folder and ``media.metadata`` (title, feedUrl, ...).
+  folder and ``media.metadata`` (title, feedUrl, ...). It sets the podcast's
+  ``lastEpisodeCheck`` to now, and ``GET /api/podcasts/{id}/checknew`` only
+  downloads episodes published after that, so a new podcast would get none of
+  the feed's back catalog. ``PATCH /api/items/{id}/media`` with
+  ``lastEpisodeCheck: 0`` moves it back first; ``maxNewEpisodesToDownload: 0``
+  there lifts the default cap of 3 episodes per scheduled check.
+- ``GET /api/libraries`` lists only the libraries the token's user can open, so
+  each person picks among their own.
 """
 
 from __future__ import annotations
@@ -33,9 +40,15 @@ _TIMEOUT = 30.0
 # Hourly, so new episodes arrive without anyone opening Audiobookshelf.
 AUTO_DOWNLOAD_SCHEDULE = "0 * * * *"
 
+# How much of a feed's back catalog Audiobookshelf downloads when it's added.
+# It keeps its own copy of each episode's audio, so not all of it.
+BACKFILL_EPISODES = 25
+
 
 class AudiobookshelfError(RuntimeError):
-    pass
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status  # Audiobookshelf's HTTP status, when it answered
 
 
 @dataclass(frozen=True)
@@ -62,10 +75,16 @@ class Folder:
     path: str
 
 
+@dataclass(frozen=True)
+class Library:
+    id: str
+    name: str
+
+
 class AudiobookshelfApi(Protocol):
     """What the sync uses of ``AudiobookshelfClient``, so tests can stand in for it."""
 
-    def podcast_folder(self) -> Folder: ...
+    def podcast_folder(self, library_id: str | None = None) -> Folder: ...
 
     def podcasts(self, library_id: str) -> dict[str, str]: ...
 
@@ -77,13 +96,16 @@ class AudiobookshelfApi(Protocol):
         self, item_id: str, episode_id: str, *, current_time: float, duration: float, finished: bool
     ) -> None: ...
 
-    def create_podcast(self, folder: Folder, *, title: str, feed_url: str, author: str, description: str) -> str: ...
+    def create_podcast(
+        self, folder: Folder, *, title: str, feed_url: str, author: str, description: str, dirname: str | None = None
+    ) -> str: ...
 
 
 @dataclass
 class AudiobookshelfClient:
     base_url: str
     token: str = field(repr=False)
+    timeout: float = _TIMEOUT
 
     def _request(self, method: str, path: str, **kwargs) -> httpx.Response:
         url = f"{self.base_url.strip().rstrip('/')}{path}"
@@ -92,10 +114,12 @@ class AudiobookshelfClient:
                 method,
                 url,
                 headers={"Authorization": f"Bearer {self.token}"},
-                timeout=_TIMEOUT,
+                timeout=self.timeout,
                 **kwargs,
             )
             resp.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            raise AudiobookshelfError(f"{method} {path} failed: {exc}", exc.response.status_code) from exc
         except httpx.HTTPError as exc:
             raise AudiobookshelfError(f"{method} {path} failed: {exc}") from exc
         return resp
@@ -114,13 +138,23 @@ class AudiobookshelfClient:
     def is_admin(self) -> bool:
         return self.me().get("type") in ("admin", "root")
 
-    def podcast_folder(self) -> Folder:
-        """The first folder of the first podcast library."""
+    def _podcast_libraries(self) -> list[dict]:
         libraries = self._request("GET", "/api/libraries").json().get("libraries", [])
-        for lib in libraries:
-            if lib.get("mediaType") == "podcast" and lib.get("folders"):
+        return [lib for lib in libraries if lib.get("mediaType") == "podcast" and lib.get("folders")]
+
+    def libraries(self) -> list[Library]:
+        """The podcast libraries the token's user can open."""
+        return [Library(id=lib["id"], name=lib.get("name") or lib["id"]) for lib in self._podcast_libraries()]
+
+    def podcast_folder(self, library_id: str | None = None) -> Folder:
+        """The first folder of the chosen podcast library, or of the first one
+        when none is chosen."""
+        for lib in self._podcast_libraries():
+            if library_id is None or lib["id"] == library_id:
                 folder = lib["folders"][0]
                 return Folder(library_id=lib["id"], folder_id=folder["id"], path=folder["fullPath"])
+        if library_id is not None:
+            raise AudiobookshelfError("the chosen podcast library is gone or not open to this token's user")
         raise AudiobookshelfError("no podcast library found: create one in Audiobookshelf first")
 
     def podcasts(self, library_id: str) -> dict[str, str]:
@@ -170,10 +204,14 @@ class AudiobookshelfClient:
             },
         )
 
-    def create_podcast(self, folder: Folder, *, title: str, feed_url: str, author: str, description: str) -> str:
+    def create_podcast(
+        self, folder: Folder, *, title: str, feed_url: str, author: str, description: str, dirname: str | None = None
+    ) -> str:
         """Add a podcast that follows ``feed_url`` and fetches its episodes
-        (hourly, and now). Returns the library item id."""
-        path = f"{folder.path.rstrip('/')}/{_safe_dirname(title)}"
+        (hourly, and now: the newest ``BACKFILL_EPISODES`` of the feed's back
+        catalog). It goes in ``dirname`` (default: the title) under the folder.
+        Returns the library item id."""
+        path = f"{folder.path.rstrip('/')}/{_safe_dirname(dirname or title)}"
         body = {
             "libraryId": folder.library_id,
             "folderId": folder.folder_id,
@@ -186,8 +224,14 @@ class AudiobookshelfClient:
         }
         item_id = self._request("POST", "/api/podcasts", json=body).json()["id"]
         try:
-            # Fetch what's in the feed now rather than at the next hour.
-            self._request("GET", f"/api/podcasts/{item_id}/checknew", params={"limit": 25})
+            # Count every episode as new (the podcast starts out checked "now",
+            # so the check below would find none), and take every new one at
+            # the hourly checks rather than 3.
+            self._request(
+                "PATCH", f"/api/items/{item_id}/media", json={"lastEpisodeCheck": 0, "maxNewEpisodesToDownload": 0}
+            )
+            # Fetch the newest of the feed now rather than at the next hour.
+            self._request("GET", f"/api/podcasts/{item_id}/checknew", params={"limit": BACKFILL_EPISODES})
         except AudiobookshelfError:
             logger.warning(
                 "Audiobookshelf podcast %s added, but the first episode check failed", item_id, exc_info=True

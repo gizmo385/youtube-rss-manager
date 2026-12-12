@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
@@ -64,8 +65,9 @@ class FakeAbs:
         self.prog: dict[tuple[str, str], Progress] = {}
         self.created: list[dict] = []
 
-    def podcast_folder(self):
-        return Folder("lib", "fold", "/podcasts")
+    def podcast_folder(self, library_id=None):
+        self.library_asked = library_id
+        return Folder(library_id or "lib", "fold", "/podcasts")
 
     def podcasts(self, library_id):
         return dict(self.items)
@@ -81,8 +83,17 @@ class FakeAbs:
             item_id, episode_id, current_time, duration, finished, datetime.now(UTC).timestamp()
         )
 
-    def create_podcast(self, folder, *, title, feed_url, author, description):
-        self.created.append({"title": title, "feed_url": feed_url, "author": author, "description": description})
+    def create_podcast(self, folder, *, title, feed_url, author, description, dirname=None):
+        self.created.append(
+            {
+                "title": title,
+                "feed_url": feed_url,
+                "author": author,
+                "description": description,
+                "dirname": dirname,
+                "library_id": folder.library_id,
+            }
+        )
         self.items[f"new{len(self.created)}"] = feed_url
         return "new"
 
@@ -186,6 +197,24 @@ def test_add_feed_is_idempotent_and_names_categories(db):
     assert len(abs_.created) == 1
     with pytest.raises(AudiobookshelfError):
         sync.add_feed(db, user, abs_, "nope")
+
+
+def test_add_feed_uses_the_chosen_library_and_a_folder_named_for_its_owner(db):
+    user = db.get(User, USER)
+    user.display_name = "Chris"
+    db.commit()
+    abs_ = FakeAbs()
+    abs_.items = {}
+    assert sync.add_feed(db, user, abs_, None, "lib_chris") == "added"
+    assert abs_.created[0]["library_id"] == "lib_chris"
+    assert abs_.created[0]["title"] == "Archived videos"
+    assert abs_.created[0]["dirname"] == "Archived videos (Chris)"
+
+
+def test_sync_reads_the_chosen_library(db):
+    abs_ = FakeAbs()
+    sync.sync_user(db, USER, abs_, "lib_chris")
+    assert abs_.library_asked == "lib_chris"
 
 
 # --- a video in more than one podcast --------------------------------------
@@ -316,3 +345,50 @@ def test_audio_matching_neither_the_video_nor_the_cut_is_left_alone(db, monkeypa
     abs_.listen("vid1", 150)
     assert sync.sync_user(db, USER, abs_).pulled == 0
     assert db.get(WatchProgress, (USER, "vid1")) is None
+
+
+def test_a_new_podcast_downloads_its_back_catalog(monkeypatch):
+    """Audiobookshelf starts a new podcast as checked "now", so the client moves
+    that back before the first check, or the check would find no episodes."""
+    from youtube_subs_opml.web.services import audiobookshelf as abs_mod
+
+    calls: list[tuple[str, str, dict, dict]] = []
+
+    def fake_request(method, url, **kwargs):
+        calls.append((method, url, kwargs.get("json") or {}, kwargs.get("params") or {}))
+        body = b'{"id": "li_new"}' if method == "POST" else b"{}"
+        return httpx.Response(200, content=body, request=httpx.Request(method, url))
+
+    monkeypatch.setattr(abs_mod.httpx, "request", fake_request)
+    client = abs_mod.AudiobookshelfClient(base_url="https://abs/", token="t")
+    item = client.create_podcast(
+        Folder("lib", "fold", "/podcasts"),
+        title="Archived videos",
+        feed_url=FEED,
+        author="a",
+        description="d",
+        dirname="Archived videos (Chris)",
+    )
+    assert item == "li_new"
+    post, patch, check = calls
+    assert post[2]["path"] == "/podcasts/Archived videos (Chris)"
+    assert patch[:3] == (
+        "PATCH",
+        "https://abs/api/items/li_new/media",
+        {"lastEpisodeCheck": 0, "maxNewEpisodesToDownload": 0},
+    )
+    assert check[1] == "https://abs/api/podcasts/li_new/checknew"
+    assert check[3] == {"limit": abs_mod.BACKFILL_EPISODES}
+
+
+def test_a_refusal_carries_audiobookshelfs_status(monkeypatch):
+    from youtube_subs_opml.web.services import audiobookshelf as abs_mod
+
+    def fake_request(method, url, **kwargs):
+        return httpx.Response(403, request=httpx.Request(method, url))
+
+    monkeypatch.setattr(abs_mod.httpx, "request", fake_request)
+    client = abs_mod.AudiobookshelfClient(base_url="https://abs", token="t")
+    with pytest.raises(AudiobookshelfError) as err:
+        client.create_podcast(Folder("lib", "fold", "/podcasts"), title="x", feed_url=FEED, author="a", description="d")
+    assert err.value.status == 403
