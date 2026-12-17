@@ -62,7 +62,12 @@
 
   --header-h: 52px;
   --subbar-h: 41px;
+  /* The screen's height. 100vh can count space the page doesn't get (in an
+     installed web app on iPad, the strip the status bar takes), so panes sized
+     from it ran off the bottom; dvh is what's actually there. */
+  --vh: 100vh;
 }
+@supports (height: 100dvh) { :root { --vh: 100dvh; } }
 
 /* ---- Slate: cool grey, blue ---------------------------------------- */
 :root[data-theme="slate"] {
@@ -505,12 +510,12 @@ label { display: block; }
    Channels: master–detail stage
    ===================================================================== */
 
-.stage { min-height: calc(100vh - var(--header-h) - var(--subbar-h)); }
+.stage { min-height: calc(var(--vh) - var(--header-h) - var(--subbar-h)); }
 
 .split {
   display: grid;
   grid-template-columns: 340px minmax(0, 1fr);
-  height: calc(100vh - var(--header-h) - var(--subbar-h));
+  height: calc(var(--vh) - var(--header-h) - var(--subbar-h));
 }
 
 /* --- List pane --- */
@@ -1069,7 +1074,7 @@ label { display: block; }
    Board (kanban)
    ===================================================================== */
 
-.board { display: flex; flex-direction: column; height: calc(100vh - var(--header-h) - var(--subbar-h)); }
+.board { display: flex; flex-direction: column; height: calc(var(--vh) - var(--header-h) - var(--subbar-h)); }
 .board-toolbar {
   display: flex; align-items: center; gap: 10px;
   padding: 8px 20px; border-bottom: 1px solid var(--line-2);
@@ -1401,7 +1406,7 @@ label { display: block; }
    Login
    ===================================================================== */
 
-.login-wrap { min-height: calc(100vh - var(--header-h)); display: flex; align-items: center; justify-content: center; padding: 20px; }
+.login-wrap { min-height: calc(var(--vh) - var(--header-h)); display: flex; align-items: center; justify-content: center; padding: 20px; }
 .login-card { max-width: 30rem; width: 100%; border: 1px solid var(--line-2); background: var(--panel); padding: 32px; text-align: center; }
 .login-card h1 { font-size: 24px; margin-bottom: 8px; }
 .login-card p { color: var(--muted); margin: 0 0 20px; }
@@ -1531,7 +1536,7 @@ label { display: block; }
    Watch
    ===================================================================== */
 
-.watch { display: flex; flex-direction: column; height: calc(100vh - var(--header-h) - var(--subbar-h)); }
+.watch { display: flex; flex-direction: column; height: calc(var(--vh) - var(--header-h) - var(--subbar-h)); }
 
 .watch-toolbar {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap; flex-shrink: 0;
@@ -1908,6 +1913,37 @@ section.focused > * > .w-sec-hint { display: inline; }
   .cv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 }
 
+/* Mid-width screens, from just past the phone layout to a small laptop (a
+   tablet held sideways, say): the desktop layout, but tightened so the
+   header holds one line, the toolbar one row, and the feed gets three
+   columns rather than two. */
+@media (min-width: 861px) and (max-width: 1100px) {
+  .app-header { gap: 10px; padding: 0 14px; }
+  .brand-tag { display: none; }
+  .nav-link { padding: 6px 7px; letter-spacing: 0.02em; }
+  .qs-trigger, .nav-logout { white-space: nowrap; }
+  .qs-trigger .qs-kbd, .nav-user { display: none; }
+  .nav-divider { margin: 0 8px; }
+
+  .watch-toolbar { padding: 8px 14px; gap: 8px; }
+  /* No room for the count or the "View" label beside everything else
+     (phones drop them too); the search takes the space instead. */
+  .w-search { flex: 1 1 180px; min-width: 150px; }
+  .w-count, .w-view-label { display: none; }
+  .w-view { gap: 4px; }
+  .w-pack-btn, .w-theater-btn { margin-right: 2px; }
+
+  .watch-side { width: 220px; }
+  .w-grid { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); padding: 12px 16px 20px; }
+  .w-shelf { padding: 0 16px 16px 30px; }
+  .w-shelf .w-card { width: 220px; }
+
+  /* Continue watching: one or two cards stretch across the strip instead of
+     sitting at their narrow width; more than fit still scroll. */
+  .w-cont-row { padding: 0 16px 16px 30px; }
+  .w-ccard { flex: 1 0 380px; max-width: 560px; grid-template-columns: 200px minmax(0, 1fr); }
+}
+
 /* Touch: the watched check is the one small target on a card. */
 @media (pointer: coarse) {
   .w-check, .w-row .w-check, .w-check-ph { width: 32px; height: 32px; }
@@ -1924,10 +1960,15 @@ section.focused > * > .w-sec-hint { display: inline; }
 .w-player-overlay {
   position: fixed; inset: 0; z-index: 900; background: rgba(0, 0, 0, 0.72);
   display: flex; align-items: center; justify-content: center; padding: 24px;
+  /* Should the player still be taller than the screen, it scrolls rather
+     than being cut off at the top and bottom (auto margins centre it only
+     while it fits). */
+  overflow-y: auto; overscroll-behavior: contain;
 }
 .w-player-overlay[hidden] { display: none; }
 .w-player {
-  width: min(1040px, 100%, calc((100vh - 230px) * 16 / 9)); min-width: min(100%, 520px);
+  margin: auto;
+  width: min(1040px, 100%, calc((var(--vh) - 230px) * 16 / 9)); min-width: min(100%, 520px);
   background: var(--panel); border: 1px solid var(--line);
   box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55); display: flex; flex-direction: column;
 }
@@ -2032,20 +2073,25 @@ section.focused > * > .w-sec-hint { display: inline; }
   background: var(--accent-tint); border-left: 2px solid var(--accent);
 }
 
-/* Phones: the player is a sheet over the whole screen, the video across the
-   top and its details scrolling under it, rather than a box floating mid-screen
-   with no room to spare. Held sideways, the video gets the screen's height
-   and the details are a scroll away. */
-@media (max-width: 860px), (max-height: 500px) {
+/* Phones, and touch screens of any size (a tablet held sideways): the player
+   is a sheet over the whole screen, the video across the top and its details
+   scrolling under it, rather than a box floating mid-screen with no room to
+   spare. Held sideways, the video gets the screen's height and the details
+   are a scroll away. */
+@media (max-width: 860px), (max-height: 500px), (hover: none) and (pointer: coarse) {
   .w-player-overlay {
     padding: 0; align-items: flex-start; overflow-y: auto; overscroll-behavior: contain; background: var(--panel);
   }
-  .w-player { width: 100%; min-width: 0; border: 0; box-shadow: none; }
+  .w-player { width: 100%; min-width: 0; margin: 0 auto; border: 0; box-shadow: none; }
   .w-player-info { padding: 12px 12px 20px; }
   .w-player-title { font-size: 17px; }
 }
 @media (max-height: 500px) and (orientation: landscape) {
   .w-player { width: min(100%, calc(100vh * 16 / 9)); width: min(100%, calc(100dvh * 16 / 9)); }
+}
+/* A wide touch screen's sheet: no wider than lets the whole video show. */
+@media (min-width: 861px) and (min-height: 501px) and (hover: none) and (pointer: coarse) {
+  .w-player { width: min(100%, calc(var(--vh) * 16 / 9)); }
 }
 /* Touch: bigger buttons, and no key hints (or theater mode) without a keyboard. */
 @media (hover: none) and (pointer: coarse) {
@@ -2064,7 +2110,7 @@ section.focused > * > .w-sec-hint { display: inline; }
   align-items: flex-start; padding: 18px 24px 24px; background: var(--theater-bg);
 }
 .watch.theater .w-player {
-  width: min(100%, calc((100vh - 350px) * 16 / 9)); min-width: min(100%, 480px); margin: 0 auto;
+  width: min(100%, calc((var(--vh) - 350px) * 16 / 9)); min-width: min(100%, 480px); margin: 0 auto;
   background: transparent; border: 0; box-shadow: none;
 }
 .watch.theater .w-player-info { padding: 14px 2px 4px; }
@@ -2087,7 +2133,7 @@ section.focused > * > .w-sec-hint { display: inline; }
 .w-rail-show span { writing-mode: vertical-rl; }
 .w-rail-show:hover { color: var(--ink); background: var(--panel-3); }
 .watch.theater.rail-hidden .w-player {
-  width: min(100%, calc((100vh - var(--header-h) - var(--subbar-h) - 130px) * 16 / 9));
+  width: min(100%, calc((var(--vh) - var(--header-h) - var(--subbar-h) - 130px) * 16 / 9));
 }
 /* Vertical videos (.portrait, set by watch.js from the video's shape, or
    9:16 for a Short): the stage takes the video's own shape instead of a 16:9
