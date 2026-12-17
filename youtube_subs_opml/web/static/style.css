@@ -60,7 +60,14 @@
 
   color-scheme: dark;
 
-  --header-h: 52px;
+  /* Installed on a phone or tablet, the app draws under the status bar
+     (black-translucent, viewport-fit=cover in base.html); these say how much
+     of each edge the system has, and are 0 everywhere else. */
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+  --header-h: calc(52px + var(--safe-t));
   --subbar-h: 41px;
   /* The screen's height. 100vh can count space the page doesn't get (in an
      installed web app on iPad, the strip the status bar takes), so panes sized
@@ -200,7 +207,9 @@ h1, h2, h3, h4 { margin: 0; font-weight: 800; }
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 0 20px;
+  /* The header's background runs under the status bar, and its contents
+     stay clear of it. */
+  padding: var(--safe-t) calc(20px + var(--safe-r)) 0 calc(20px + var(--safe-l));
   height: var(--header-h);
   border-bottom: 2px solid var(--line);
   background: var(--panel);
@@ -1167,7 +1176,7 @@ label { display: block; }
 
 /* Autosave confirmation */
 .save-toast {
-  position: fixed; right: 20px; bottom: 18px; z-index: 70;
+  position: fixed; right: calc(20px + var(--safe-r)); bottom: calc(18px + var(--safe-b)); z-index: 70;
   background: var(--raised); border: 1px solid var(--faint); border-left: 3px solid var(--ok);
   padding: 8px 14px; font-size: 12px; font-weight: 600;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
@@ -1178,7 +1187,7 @@ label { display: block; }
 
 /* Undo toast */
 .toast {
-  position: fixed; bottom: 18px; left: 20px; z-index: 60;
+  position: fixed; bottom: calc(18px + var(--safe-b)); left: calc(20px + var(--safe-l)); z-index: 60;
   display: flex; align-items: center; gap: 14px;
   background: var(--raised); border: 1px solid var(--faint);
   border-left: 3px solid var(--accent);
@@ -1417,7 +1426,10 @@ label { display: block; }
    ===================================================================== */
 
 @media (max-width: 860px) {
-  .app-header { flex-wrap: wrap; height: auto; gap: 6px 12px; padding: 8px 12px; position: static; }
+  .app-header {
+    flex-wrap: wrap; height: auto; gap: 6px 12px; position: static;
+    padding: calc(8px + var(--safe-t)) calc(12px + var(--safe-r)) 8px calc(12px + var(--safe-l));
+  }
   .brand-tag { display: none; }
   /* The nav is a tab bar at the foot of the screen, where a thumb reaches. */
   :root { --tabbar-h: 60px; }
@@ -1528,7 +1540,7 @@ label { display: block; }
   .app-nav .qs-trigger { display: none; }
   .qs-trigger-mobile { display: inline-flex; order: 2; margin-left: auto; padding: 6px 10px; }
   /* Sit near the top so results stay above the on-screen keyboard. */
-  .qs-overlay { padding: 12px; }
+  .qs-overlay { padding: calc(12px + var(--safe-t)) 12px 12px; }
   .qs-modal { max-height: 60vh; }
 }
 
@@ -1913,12 +1925,22 @@ section.focused > * > .w-sec-hint { display: inline; }
   .cv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 }
 
+/* Side insets: below the header the page runs to the screen's edges, so on
+   a tablet whose status bar sits down one side the feed uses that column too
+   (only its top, beside the header, has anything in it). A phone held
+   sideways is different: its notch runs the whole height, so there the page
+   keeps clear of it, and the header's background still reaches the edge. */
+@media (max-height: 500px) {
+  body { padding-left: var(--safe-l); padding-right: var(--safe-r); }
+  .app-header { margin-left: calc(-1 * var(--safe-l)); margin-right: calc(-1 * var(--safe-r)); }
+}
+
 /* Mid-width screens, from just past the phone layout to a small laptop (a
    tablet held sideways, say): the desktop layout, but tightened so the
    header holds one line, the toolbar one row, and the feed gets three
    columns rather than two. */
 @media (min-width: 861px) and (max-width: 1100px) {
-  .app-header { gap: 10px; padding: 0 14px; }
+  .app-header { gap: 10px; padding-left: calc(14px + var(--safe-l)); padding-right: calc(14px + var(--safe-r)); }
   .brand-tag { display: none; }
   .nav-link { padding: 6px 7px; letter-spacing: 0.02em; }
   .qs-trigger, .nav-logout { white-space: nowrap; }
@@ -1959,7 +1981,8 @@ section.focused > * > .w-sec-hint { display: inline; }
    .watch.theater below) a pane in the Watch tab's layout. */
 .w-player-overlay {
   position: fixed; inset: 0; z-index: 900; background: rgba(0, 0, 0, 0.72);
-  display: flex; align-items: center; justify-content: center; padding: 24px;
+  display: flex; align-items: center; justify-content: center;
+  padding: calc(24px + var(--safe-t)) calc(24px + var(--safe-r)) calc(24px + var(--safe-b)) calc(24px + var(--safe-l));
   /* Should the player still be taller than the screen, it scrolls rather
      than being cut off at the top and bottom (auto margins centre it only
      while it fits). */
@@ -2080,7 +2103,7 @@ section.focused > * > .w-sec-hint { display: inline; }
    are a scroll away. */
 @media (max-width: 860px), (max-height: 500px), (hover: none) and (pointer: coarse) {
   .w-player-overlay {
-    padding: 0; align-items: flex-start; overflow-y: auto; overscroll-behavior: contain; background: var(--panel);
+    padding: var(--safe-t) var(--safe-r) var(--safe-b) var(--safe-l); align-items: flex-start; overflow-y: auto; overscroll-behavior: contain; background: var(--panel);
   }
   .w-player { width: 100%; min-width: 0; margin: 0 auto; border: 0; box-shadow: none; }
   .w-player-info { padding: 12px 12px 20px; }
