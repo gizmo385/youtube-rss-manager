@@ -2112,8 +2112,12 @@ section.focused > * > .w-sec-hint { display: inline; }
 @media (max-height: 500px) and (orientation: landscape) {
   .w-player { width: min(100%, calc(100vh * 16 / 9)); width: min(100%, calc(100dvh * 16 / 9)); }
 }
-/* A wide touch screen's sheet: no wider than lets the whole video show. */
+/* A wide touch screen's sheet: no wider than lets the whole video show.
+   It runs to the screen's side edges, under a status bar down one side (the
+   Duo's), as the feed does: that column only has the clock and icons at its
+   top. A phone held sideways (max-height: 500px) keeps clear of its notch. */
 @media (min-width: 861px) and (min-height: 501px) and (hover: none) and (pointer: coarse) {
+  .w-player-overlay { padding-left: 0; padding-right: 0; }
   .w-player { width: min(100%, calc(var(--vh) * 16 / 9)); }
 }
 /* Touch: bigger buttons, and no key hints (or theater mode) without a keyboard. */
