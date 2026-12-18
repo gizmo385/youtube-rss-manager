@@ -34,8 +34,16 @@
       <div class="w-side-head">
         <span class="eyebrow">Categories</span>
         <button type="button" class="w-side-all" id="w-toggle-all"></button>
+        <button type="button" class="w-side-fold" id="w-side-hide" title="Hide the categories so the feed gets the room (C)" aria-label="Hide categories">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"></path></svg>
+        </button>
       </div>
       <div class="w-side-list sb" id="w-side-list"></div>
+      {# Stands in for the sidebar while it's hidden. #}
+      <button type="button" class="w-side-show" id="w-side-show" title="Show categories (C)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"></path></svg>
+        <span>Categories</span>
+      </button>
     </aside>
     <main class="watch-main sb" id="watch-main"></main>
     {# watch.js puts the player here; in theater mode it takes the feed's
@@ -84,6 +92,7 @@
     [['[', ']'], 'Previous / next category', 'Category'],
     [['X'], 'Collapse or expand this category', 'Collapse'],
     [['⇧X'], 'Collapse or expand all categories', 'All'],
+    [['C'], 'Hide / show the categories sidebar', null],
     [['↵'], 'Play here (the archived copy when there is one)', 'Play'],
     [['T'], 'Theater mode — player center, feed docked right', 'Theater'],
     [['R'], 'Hide / show the docked feed in theater mode', null],
@@ -112,6 +121,11 @@
     packed: typeof prefs.packed === 'boolean' ? prefs.packed : true,
     theater: !!prefs.theater,   // play in theater mode rather than the overlay
     railHidden: !!prefs.railHidden,   // theater mode without the rail, for a bigger video
+    // The categories sidebar folded to a strip. Until it's been shown or
+    // hidden here, it starts hidden on smaller screens (a tablet, a small
+    // laptop), where it takes a good share of the width.
+    sideHidden: typeof prefs.sideHidden === 'boolean' ? prefs.sideHidden : window.matchMedia('(max-width: 1100px)').matches,
+    sideSet: typeof prefs.sideHidden === 'boolean',
     playing: null,          // card key of the video in the player
     cols: 0,                // packed-grid columns; 0 when not packing
     unwatchedOnly: !!prefs.unwatchedOnly,
@@ -132,6 +146,7 @@
     try {
       localStorage.setItem(PREF_KEY, JSON.stringify({
         collapsed: S.collapsed, layout: S.layout, packed: S.packed, theater: S.theater, railHidden: S.railHidden,
+        sideHidden: S.sideSet ? S.sideHidden : undefined,
         unwatchedOnly: S.unwatchedOnly, platform: S.platform
       }));
     } catch (e) {}
@@ -539,6 +554,7 @@
     watch.classList.toggle('no-side', S.layout === 'shelves');
     watch.classList.toggle('theater', theaterOn());
     watch.classList.toggle('rail-hidden', S.railHidden);
+    watch.classList.toggle('side-hidden', S.sideHidden);
     S.cols = measure();
     var mdl = model(), secs = placed(mdl.filter(function (c) { return c.vids.length; }));
     // Keep the selection valid after filters change underneath it.
@@ -872,6 +888,13 @@
     if (theaterOn() && !S.railHidden && S.playing) select(S.playing);
   }
 
+  // C: fold the categories sidebar to a strip, or bring it back.
+  function toggleSide() {
+    S.sideHidden = !S.sideHidden;
+    S.sideSet = true;
+    render();
+  }
+
   function togglePack() { S.packed = !S.packed; render(); }
   function cyclePlatform() {
     var i = PLATS.map(function (p) { return p[0]; }).indexOf(S.platform);
@@ -963,6 +986,8 @@
   document.getElementById('w-help-btn').addEventListener('click', function () { toggleHelp(); });
   helpEl.addEventListener('mousedown', function (e) { if (e.target === helpEl) toggleHelp(false); });
   document.getElementById('w-toggle-all').addEventListener('click', toggleAll);
+  document.getElementById('w-side-hide').addEventListener('click', toggleSide);
+  document.getElementById('w-side-show').addEventListener('click', toggleSide);
   document.getElementById('toast-host').addEventListener('click', function (e) {
     if (e.target.closest('#w-undo')) undo();
     else if (e.target.closest('#w-toast-x')) dismissToast();
@@ -1060,6 +1085,7 @@
       case '[': moveCat(-1); break;
       case 'x': toggleCollapse(S.selCat); break;
       case 'X': toggleAll(); break;
+      case 'c': if (!theaterOn() && S.layout !== 'shelves') toggleSide(); else return; break;
       case 'w': if (S.playing) playerWatched(); else toggleWatched(S.selKey); break;
       case 'W': markCat(S.selCat); break;
       case 'Enter': if (S.selKey && S.selKey !== S.playing) play(S.selKey); break;

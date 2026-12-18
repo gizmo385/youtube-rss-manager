@@ -1628,6 +1628,24 @@ label { display: block; }
 }
 .w-side-all:hover { border-color: var(--faint); color: var(--ink); }
 .w-side-list { overflow-y: auto; flex: 1; }
+.w-side-head .eyebrow { margin-right: auto; }
+.w-side-head .w-side-all { white-space: nowrap; }
+.w-side-fold {
+  display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 22px; padding: 0;
+  background: transparent; border: 1px solid var(--line); color: var(--muted); cursor: pointer;
+}
+.w-side-fold:hover { border-color: var(--faint); color: var(--ink); }
+/* Sidebar hidden: it folds to a strip that brings it back. */
+.w-side-show { display: none; }
+.watch.side-hidden .watch-side { width: 36px; }
+.watch.side-hidden .watch-side > :not(.w-side-show) { display: none; }
+.watch.side-hidden .w-side-show {
+  display: flex; flex-direction: column; align-items: center; gap: 10px; flex: 1;
+  padding: 12px 0; background: transparent; border: 0; color: var(--muted); cursor: pointer;
+  font: inherit; font-size: 11px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase;
+}
+.w-side-show span { writing-mode: vertical-rl; transform: rotate(180deg); }
+.w-side-show:hover { color: var(--ink); background: var(--panel-3); }
 .w-side-row {
   display: flex; align-items: center; gap: 4px; padding: 5px 12px 5px 6px;
   background: var(--panel-3); border-left: 2px solid transparent; border-bottom: 1px solid var(--line-2);
@@ -2112,8 +2130,12 @@ section.focused > * > .w-sec-hint { display: inline; }
 @media (max-height: 500px) and (orientation: landscape) {
   .w-player { width: min(100%, calc(100vh * 16 / 9)); width: min(100%, calc(100dvh * 16 / 9)); }
 }
-/* A wide touch screen's sheet: no wider than lets the whole video show. */
+/* A wide touch screen's sheet: no wider than lets the whole video show.
+   It runs to the screen's side edges, under a status bar down one side (the
+   Duo's), as the feed does: that column only has the clock and icons at its
+   top. A phone held sideways (max-height: 500px) keeps clear of its notch. */
 @media (min-width: 861px) and (min-height: 501px) and (hover: none) and (pointer: coarse) {
+  .w-player-overlay { padding-left: 0; padding-right: 0; }
   .w-player { width: min(100%, calc(var(--vh) * 16 / 9)); }
 }
 /* Touch: bigger buttons, and no key hints (or theater mode) without a keyboard. */
