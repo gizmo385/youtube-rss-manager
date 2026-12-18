@@ -1971,10 +1971,10 @@ section.focused > * > .w-sec-hint { display: inline; }
   .w-check, .w-row .w-check, .w-check-ph { width: 32px; height: 32px; }
 }
 /* Touch screens wider than the phone layout (an iPad, or the installed app
-   on a phone held sideways): no keyboard, so no shortcut hints. Theater mode
-   stays, as a button (see theaterOn in watch.html). */
+   on a phone held sideways): no keyboard, so no shortcut hints, and no
+   theater mode (see theaterOn in watch.html). */
 @media (hover: none) and (pointer: coarse) {
-  .w-help-btn, .w-key, .w-sec-hint { display: none !important; }
+  .w-help-btn, .w-theater-btn, .w-key, .w-sec-hint { display: none !important; }
 }
 
 /* In-page player: the video over an info panel, as a modal overlay or (see
@@ -2116,15 +2116,11 @@ section.focused > * > .w-sec-hint { display: inline; }
 @media (min-width: 861px) and (min-height: 501px) and (hover: none) and (pointer: coarse) {
   .w-player { width: min(100%, calc(var(--vh) * 16 / 9)); }
 }
-/* Touch: bigger buttons, and no key hints without a keyboard. Theater mode
-   only where it fits (see theaterAllowed in watch.html). */
+/* Touch: bigger buttons, and no key hints (or theater mode) without a keyboard. */
 @media (hover: none) and (pointer: coarse) {
   .w-pbtn { padding: 9px 12px; }
   .w-plink { padding: 9px 4px; }
-  .w-pbtn kbd { display: none; }
-}
-@media (max-width: 860px), (max-height: 500px) {
-  .w-pbtn[data-act="theater"] { display: none; }
+  .w-pbtn kbd, .w-pbtn[data-act="theater"] { display: none; }
 }
 
 /* Theater mode: the player takes the feed's place, the feed docks on the
