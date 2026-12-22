@@ -6,6 +6,7 @@ range request exercises Starlette's FileResponse for real.
 
 from __future__ import annotations
 
+import io
 from datetime import UTC, datetime
 from xml.etree import ElementTree as ET
 
@@ -216,6 +217,58 @@ def test_channel_cover_falls_back_to_newest_episode(client):
     cover = _child(_channel(resp.content), f"{{{ITUNES}}}image")
     assert cover.get("href", "").startswith("https://i.ytimg.com/vi/")
     assert cover.get("href", "").endswith("/hqdefault.jpg")
+
+
+def _with_avatars(client):
+    """Give both channels avatars, as the downloader's art backfill would."""
+    with client_sessions[-1]() as db:
+        db.get(Channel, CID).thumbnail_url = "https://yt3.example/tech.jpg"
+        db.get(Channel, CID2).thumbnail_url = "https://yt3.example/other.jpg"
+        db.commit()
+
+
+def test_show_cover_is_the_feeds_channel_avatars(client):
+    _with_avatars(client)
+    all_cover = _child(_channel(client.get(f"/podcast/{TOKEN}/all.xml").content), f"{{{ITUNES}}}image").get("href")
+    tech_cover = _child(_channel(client.get(f"/podcast/{TOKEN}/tech.xml").content), f"{{{ITUNES}}}image").get("href")
+    assert all_cover and all_cover.startswith(f"http://localhost:8000/podcast/{TOKEN}/cover/all.jpg?v=")
+    assert tech_cover and tech_cover.startswith(f"http://localhost:8000/podcast/{TOKEN}/cover/tech.jpg?v=")
+    # Different channels, different art; each episode still has its own.
+    assert all_cover.split("v=")[1] != tech_cover.split("v=")[1]
+
+
+def test_show_cover_image_draws_the_avatars(client, monkeypatch):
+    from PIL import Image
+
+    from youtube_subs_opml.web.services import podcast_cover
+
+    _with_avatars(client)
+    fetched = []
+
+    def fake_fetch(url):
+        fetched.append(url)
+        return Image.new("RGB", (88, 88), (200, 0, 0) if "tech" in url else (0, 0, 200))
+
+    monkeypatch.setattr(podcast_cover, "_fetch", fake_fetch)
+    podcast_cover._cache.clear()
+    resp = client.get(f"/podcast/{TOKEN}/cover/all.jpg?v=whatever")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "image/jpeg"
+    img = Image.open(io.BytesIO(resp.content))
+    assert img.size == (podcast_cover.SIZE, podcast_cover.SIZE)
+    assert sorted(fetched) == ["https://yt3.example/other.jpg", "https://yt3.example/tech.jpg"]
+
+    # Drawn once, then served from memory.
+    client.get(f"/podcast/{TOKEN}/cover/all.jpg")
+    assert len(fetched) == 2
+
+    assert client.get(f"/podcast/{TOKEN}/cover/tech.jpg").status_code == 200
+    assert client.get(f"/podcast/{TOKEN}/cover/nope.jpg").status_code == 404
+    assert client.get("/podcast/bad/cover/all.jpg").status_code == 404
+
+
+def test_show_cover_image_404s_without_avatars(client):
+    assert client.get(f"/podcast/{TOKEN}/cover/all.jpg").status_code == 404
 
 
 def test_category_feed_scopes_to_category(client):

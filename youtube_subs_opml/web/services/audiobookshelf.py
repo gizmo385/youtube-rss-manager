@@ -21,6 +21,10 @@ Endpoint shapes checked against the Audiobookshelf server source (December 2026)
   the feed's back catalog. ``PATCH /api/items/{id}/media`` with
   ``lastEpisodeCheck: 0`` moves it back first; ``maxNewEpisodesToDownload: 0``
   there lifts the default cap of 3 episodes per scheduled check.
+- ``POST /api/items/{id}/cover`` with ``url`` downloads that image as the
+  item's cover (needs upload permission). A podcast's cover is otherwise only
+  what ``imageUrl`` was when it was added: a feed refresh doesn't change it, and
+  it keeps no art per episode (item-level ``<itunes:image>`` is dropped).
 - ``GET /api/libraries`` lists only the libraries the token's user can open, so
   each person picks among their own.
 """
@@ -107,6 +111,8 @@ class AudiobookshelfApi(Protocol):
         dirname: str | None = None,
         image_url: str = "",
     ) -> str: ...
+
+    def set_cover(self, item_id: str, image_url: str) -> None: ...
 
 
 @dataclass
@@ -211,6 +217,10 @@ class AudiobookshelfClient:
                 "isFinished": finished,
             },
         )
+
+    def set_cover(self, item_id: str, image_url: str) -> None:
+        """Have Audiobookshelf download ``image_url`` as the item's cover."""
+        self._request("POST", f"/api/items/{item_id}/cover", json={"url": image_url})
 
     def create_podcast(
         self,

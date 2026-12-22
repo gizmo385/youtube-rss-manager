@@ -64,6 +64,7 @@ class FakeAbs:
         self.eps = {ITEM: [Episode(f"ep_{v}", f"{BASE}/media/{TOKEN}/{v}.m4a", 600.0) for v in videos]}
         self.prog: dict[tuple[str, str], Progress] = {}
         self.created: list[dict] = []
+        self.covers: list[tuple[str, str]] = []
 
     def podcast_folder(self, library_id=None):
         self.library_asked = library_id
@@ -97,6 +98,9 @@ class FakeAbs:
         )
         self.items[f"new{len(self.created)}"] = feed_url
         return "new"
+
+    def set_cover(self, item_id, image_url):
+        self.covers.append((item_id, image_url))
 
     def listen(self, video, pos, *, finished=False, ago=0.0):
         self.prog[(ITEM, f"ep_{video}")] = Progress(
@@ -221,6 +225,64 @@ def test_add_feed_gives_audiobookshelf_the_feeds_cover(db, monkeypatch):
     abs_.items = {}
     sync.add_feed(db, db.get(User, USER), abs_, None)
     assert abs_.created[0]["image_url"] == "https://example.com/cover.png"
+
+
+def test_sync_brings_podcast_covers_up_to_date_once(db, monkeypatch):
+    from youtube_subs_opml.web.routes import podcast
+
+    sync._covers_sent.clear()
+    db.add(Category(id=7, user_id=USER, name="Science", slug="science"))
+    db.commit()
+    asked = []
+    lineup = {"v": "aaa"}
+
+    def cover(db, user, token, category_id, slug=None):
+        asked.append((category_id, slug))
+        return f"{BASE}/podcast/{token}/cover/{slug or 'all'}.jpg?v={lineup['v']}"
+
+    monkeypatch.setattr(podcast, "feed_cover_url", cover)
+    abs_ = FakeAbs()
+    abs_.items = {
+        ITEM: FEED,
+        "li_sci": f"{BASE}/podcast/{TOKEN}/science.xml",
+        "li_gone": f"{BASE}/podcast/{TOKEN}/deleted.xml",
+        "li_other": "https://example.com/feed.xml",
+    }
+    abs_.eps = {k: [] for k in abs_.items}
+    sync.sync_user(db, USER, abs_)
+    assert sorted(abs_.covers) == [
+        (ITEM, f"{BASE}/podcast/{TOKEN}/cover/all.jpg?v=aaa"),
+        ("li_sci", f"{BASE}/podcast/{TOKEN}/cover/science.jpg?v=aaa"),
+    ]
+    assert sorted(asked, key=str) == sorted([(None, None), (7, "science")], key=str)
+
+    sync.sync_user(db, USER, abs_)  # nothing changed: nothing sent
+    assert len(abs_.covers) == 2
+
+    lineup["v"] = "bbb"  # the channels in the feeds changed
+    sync.sync_user(db, USER, abs_)
+    assert len(abs_.covers) == 4
+
+
+def test_no_cover_is_sent_while_the_feed_has_no_avatars(db):
+    sync._covers_sent.clear()
+    abs_ = FakeAbs()
+    sync.sync_user(db, USER, abs_)  # the feed is empty: its cover isn't one we draw
+    assert abs_.covers == []
+
+
+def test_set_cover_asks_audiobookshelf_to_download_the_url(monkeypatch):
+    from youtube_subs_opml.web.services import audiobookshelf as abs_mod
+
+    calls = []
+
+    def fake_request(method, url, **kwargs):
+        calls.append((method, url, kwargs.get("json")))
+        return httpx.Response(200, content=b"{}", request=httpx.Request(method, url))
+
+    monkeypatch.setattr(abs_mod.httpx, "request", fake_request)
+    abs_mod.AudiobookshelfClient(base_url="https://abs", token="t").set_cover("li_1", "https://x/c.jpg")
+    assert calls == [("POST", "https://abs/api/items/li_1/cover", {"url": "https://x/c.jpg"})]
 
 
 def test_sync_reads_the_chosen_library(db):
