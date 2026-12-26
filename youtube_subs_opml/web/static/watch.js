@@ -629,9 +629,28 @@ window.Watch = (function () {
 
     if (source === 'file') {
       // playsinline: an iPhone otherwise jumps straight to its own fullscreen player.
+      // The #t= fragment has the browser itself start loading and playing at
+      // the resume point. Setting currentTime once metadata arrives isn't
+      // enough on its own: Safari plays from the start and only honours it
+      // seconds later, if at all.
       stage.innerHTML = '<video controls autoplay playsinline preload="metadata" src="/watch/media/' +
-        encodeURIComponent(v.videoId) + '"></video>';
+        encodeURIComponent(v.videoId) + (resumedAt ? '#t=' + resumedAt : '') + '"></video>';
       var video = stage.querySelector('video');
+      // Until playback reaches the resume point its position is the start,
+      // which mustn't be saved over the point being resumed from.
+      var reached = !resumedAt;
+      var checkReached = function () {
+        if (!reached && video.currentTime >= resumedAt - 1) reached = true;
+        if (reached && track === t && !video.paused) t.started = true;
+      };
+      // A browser that ignored the fragment: seek by hand, though not at
+      // loadedmetadata, which Safari mishandles.
+      video.addEventListener('canplay', function () {
+        if (!reached && video.currentTime < resumedAt - 1) video.currentTime = resumedAt;
+      }, {once: true});
+      // Someone who scrubs before the jump lands has picked their own place.
+      video.addEventListener('seeked', function () { reached = true; checkReached(); });
+      video.addEventListener('timeupdate', checkReached);
       // iOS ignores autoplay until the page has been tapped; asking while
       // the tap that opened the player is still being handled counts.
       var started = video.play();
@@ -646,11 +665,10 @@ window.Watch = (function () {
         // plays as sound over black, which is no better than an error.
         if (!video.videoWidth) { if (track === t) fallBack(v); return; }
         if (track === t) setShape(video.videoWidth, video.videoHeight);
-        if (resumedAt) video.currentTime = resumedAt;
       }, {once: true});
       t = startTracking(v, function () { return video.currentTime; }, function () { return video.duration; },
         function (sec) { video.currentTime = sec; });
-      video.addEventListener('playing', function () { if (track === t) t.started = true; });
+      video.addEventListener('playing', checkReached);
       video.addEventListener('pause', function () { saveProgress(t); });
       if (v.jellyfin) {
         // Tell Jellyfin once it's essentially been watched, so it stops
@@ -665,7 +683,8 @@ window.Watch = (function () {
     } else {
       stage.innerHTML = '<iframe src="https://www.youtube-nocookie.com/embed/' + encodeURIComponent(v.videoId) +
         '?autoplay=1&playsinline=1&rel=0&enablejsapi=1&origin=' + encodeURIComponent(location.origin) +
-        (resumedAt ? '&start=' + resumedAt : '') + '" title="' + esc(v.title) +
+        // The embed only takes whole seconds.
+        (resumedAt ? '&start=' + Math.floor(resumedAt) : '') + '" title="' + esc(v.title) +
         '" allow="autoplay; encrypted-media; picture-in-picture; fullscreen"' +
         ' allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>' +
         // Touch screens only (see the CSS): catches a swipe down on the top
