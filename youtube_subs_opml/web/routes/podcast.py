@@ -38,7 +38,7 @@ from ..models import (
     User,
     Video,
 )
-from ..services import sponsorblock
+from ..services import podcast_cover, sponsorblock
 from ..services.sources import followed_video_ids, video_sources
 
 router = APIRouter(tags=["podcast"])
@@ -193,7 +193,7 @@ def _podcast_items(db: Session, user: User, base_url: str, token: str, category_
     vs = video_sources()
     uploader = aliased(Channel)
     stmt = (
-        select(Video, Download, uploader.title)
+        select(Video, Download, uploader.title, uploader.thumbnail_url)
         .join(Download, Download.video_id == Video.video_id)
         .join(uploader, uploader.channel_id == Video.channel_id)
         .join(vs, vs.c.video_id == Video.video_id)
@@ -222,10 +222,12 @@ def _podcast_items(db: Session, user: User, base_url: str, token: str, category_
         )
 
     # One row per (video, source); keep each video's first, in feed order.
-    rows = {video.video_id: (video, download, author) for video, download, author in db.execute(stmt).tuples()}
+    rows = {
+        video.video_id: (video, download, author, art) for video, download, author, art in db.execute(stmt).tuples()
+    }
     cuts = sponsorblock.served_cuts(db, user, list(rows))
     items = []
-    for video, download, author in rows.values():
+    for video, download, author, art in rows.values():
         cut = cuts.get(video.video_id)
         items.append(
             {
@@ -239,29 +241,65 @@ def _podcast_items(db: Session, user: User, base_url: str, token: str, category_
                 "length": (cut.size_bytes if cut else download.audio_size_bytes) or 0,
                 "enclosure_url": f"{base_url.rstrip('/')}/media/{token}/{video.video_id}.m4a",
                 "image_url": episode_image_url(video.video_id),
+                "channel_id": video.channel_id,
+                "channel_art": art,
             }
         )
     return items
 
 
-def _cover_url(settings, items: list[dict]) -> str:
-    """Channel artwork for the feed.
+def _cover_url(settings, items: list[dict], token: str, slug: str | None) -> str:
+    """Show artwork for the feed.
 
     A configured ``podcast_cover_url`` wins (e.g. a submission-ready square
-    image). Otherwise fall back to the newest episode's thumbnail so the show
-    still has *some* art rather than a blank tile — items are ordered
-    newest-first, so ``items[0]`` is the most recent.
+    image). Otherwise it's a grid of the feed's channels' avatars (see
+    services/podcast_cover), which doesn't change with each upload the way the
+    newest video's thumbnail would. Before any channel has an avatar, that
+    thumbnail is still better than a blank tile.
     """
     if settings.podcast_cover_url:
         return settings.podcast_cover_url
+    avatars = podcast_cover.cover_avatars(items)
+    if avatars:
+        name = slug or "all"
+        version = podcast_cover.cover_version(avatars)
+        return f"{settings.base_url.rstrip('/')}/podcast/{token}/cover/{name}.jpg?v={version}"
     return items[0]["image_url"] if items else ""
 
 
-def feed_cover_url(db: Session, user: User, token: str, category_id: int | None) -> str:
+def _category(db: Session, user: User, slug: str) -> Category:
+    category = db.execute(
+        select(Category).where(
+            Category.user_id == user.id,
+            Category.slug == slug,
+        )
+    ).scalar_one_or_none()
+    if category is None:
+        raise HTTPException(status_code=404)
+    return category
+
+
+def feed_cover_url(db: Session, user: User, token: str, category_id: int | None, slug: str | None = None) -> str:
     """The artwork the feed (all channels', or a category's) shows, for a
     podcast app that takes it at subscribe time rather than from the feed."""
     settings = get_settings()
-    return _cover_url(settings, _podcast_items(db, user, settings.base_url, token, category_id))
+    return _cover_url(settings, _podcast_items(db, user, settings.base_url, token, category_id), token, slug)
+
+
+@router.get("/podcast/{token}/cover/{name}.jpg")
+def podcast_cover_image(token: str, name: str, db: Session = Depends(get_db)) -> Response:
+    """The avatar grid for a feed: ``all``, or a category's slug. The ``v``
+    query parameter in the feed's link only busts caches; this always draws
+    the current line-up."""
+    opml_token = _validate_token(token, db)
+    settings = get_settings()
+    user = db.get_one(User, opml_token.user_id)
+    category_id = None if name == "all" else _category(db, user, name).id
+    avatars = podcast_cover.cover_avatars(_podcast_items(db, user, settings.base_url, token, category_id))
+    data = podcast_cover.render_cover(avatars) if avatars else None
+    if data is None:
+        raise HTTPException(status_code=404)
+    return Response(content=data, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
 
 
 @router.get("/podcast/{token}/all.xml")
@@ -278,7 +316,7 @@ def podcast_all(token: str, db: Session = Depends(get_db)) -> Response:
         site_link=settings.base_url,
         author=user.display_name or "YouTube Archive",
         language=settings.podcast_language,
-        cover_url=_cover_url(settings, items),
+        cover_url=_cover_url(settings, items, token, None),
         items=items,
     )
     return Response(content=xml, media_type="application/rss+xml")
@@ -291,14 +329,7 @@ def podcast_by_category(token: str, slug: str, db: Session = Depends(get_db)) ->
     settings = get_settings()
     user = db.get_one(User, opml_token.user_id)
 
-    category = db.execute(
-        select(Category).where(
-            Category.user_id == user.id,
-            Category.slug == slug,
-        )
-    ).scalar_one_or_none()
-    if category is None:
-        raise HTTPException(status_code=404)
+    category = _category(db, user, slug)
 
     items = _podcast_items(db, user, settings.base_url, token, category.id)
     xml = build_podcast_feed(
@@ -307,7 +338,7 @@ def podcast_by_category(token: str, slug: str, db: Session = Depends(get_db)) ->
         site_link=settings.base_url,
         author=user.display_name or "YouTube Archive",
         language=settings.podcast_language,
-        cover_url=_cover_url(settings, items),
+        cover_url=_cover_url(settings, items, token, slug),
         items=items,
     )
     return Response(content=xml, media_type="application/rss+xml")

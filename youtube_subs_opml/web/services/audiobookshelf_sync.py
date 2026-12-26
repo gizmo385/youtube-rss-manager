@@ -8,7 +8,8 @@ Watch tab's key for it. Each run, per user:
 1. List the user's podcasts in Audiobookshelf that came from this app's feeds
    (the feed URL has the user's podcast token), and map each episode to its video.
    A video is one episode per podcast it's in: the all-channels feed and a
-   category's feed both have it, say.
+   category's feed both have it, say. Each podcast's cover is brought up to
+   date with its feed's (see ``refresh_covers``).
 2. Per video, take Audiobookshelf's side to be its most recently updated
    episode, and compare both sides with what they agreed on last time
    (``AudiobookshelfProgress``). The side that moved wins; if both did, the
@@ -70,6 +71,10 @@ DURATION_MATCH = 3
 Range = tuple[float, float]
 
 _user_locks: defaultdict[int, threading.Lock] = defaultdict(threading.Lock)
+
+# Audiobookshelf item id -> the cover URL last given to it, so a cover is sent
+# again only when the feed's changes (and once after a restart).
+_covers_sent: dict[str, str] = {}
 
 # routes/podcast.py: /media/{token}/{video_id}.m4a
 _MEDIA_PATH = re.compile(r"/media/(?P<token>[^/]+)/(?P<video_id>[^/]+)\.m4a$")
@@ -137,9 +142,37 @@ def add_feed(
         author=user.display_name or "YouTube Archive",
         description=description,
         dirname=f"{title} ({owner_label(user)})",
-        image_url=feed_cover_url(db, user, token, category_id),
+        image_url=feed_cover_url(db, user, token, category_id, slug),
     )
     return "added"
+
+
+def refresh_covers(db: Session, user: User, token: str, client: AudiobookshelfApi, podcasts: dict[str, str]) -> None:
+    """Give each of the user's podcasts (``item id -> feed URL``, all from this
+    app) its feed's channel-avatar cover. Audiobookshelf keeps the cover it was
+    given when the podcast was added, which for older ones was that day's
+    newest video thumbnail. A cover is sent when the feed's line-up of channels
+    changes, and once after this app restarts, so it replaces one set by hand
+    in Audiobookshelf. None is sent while the feed has no channel avatars yet,
+    or uses the configured ``podcast_cover_url``."""
+    from ..routes.podcast import feed_cover_url  # here, not at the top: services sit below routes
+
+    slugs = dict(db.execute(select(Category.slug, Category.id).where(Category.user_id == user.id)).all())
+    drawn = f"{get_settings().base_url.rstrip('/')}/podcast/{token}/cover/"
+    for item_id, url in podcasts.items():
+        name = url.rsplit("/", 1)[-1].removesuffix(".xml")
+        slug = None if name == "all" else name
+        if slug is not None and slug not in slugs:
+            continue  # the category is gone
+        cover = feed_cover_url(db, user, token, slugs.get(slug) if slug else None, slug)
+        if not cover.startswith(drawn) or _covers_sent.get(item_id) == cover:
+            continue
+        try:
+            client.set_cover(item_id, cover)
+        except AudiobookshelfError:
+            logger.warning("could not update the cover of Audiobookshelf podcast %s", item_id, exc_info=True)
+            continue
+        _covers_sent[item_id] = cover
 
 
 def _close(a: int | None, b: int | None) -> bool:
@@ -238,11 +271,11 @@ def _sync_user(db: Session, user_id: int, client: AudiobookshelfApi, library_id:
 
     folder = client.podcast_folder(library_id)
     prefix = f"{get_settings().base_url.rstrip('/')}/podcast/{token}/"
+    ours = {item_id: url for item_id, url in client.podcasts(folder.library_id).items() if url.startswith(prefix)}
+    refresh_covers(db, user, token, client, ours)
     # video id -> [(item id, episode id, episode's duration in Audiobookshelf)]
     found: dict[str, list[tuple[str, str, float | None]]] = {}
-    for item_id, url in client.podcasts(folder.library_id).items():
-        if not url.startswith(prefix):
-            continue
+    for item_id in ours:
         for ep in client.episodes(item_id):
             if vid := video_id_of(ep.enclosure_url, token):
                 found.setdefault(vid, []).append((item_id, ep.id, ep.duration))
