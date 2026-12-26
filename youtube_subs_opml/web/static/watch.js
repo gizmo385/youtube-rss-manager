@@ -342,6 +342,7 @@ window.Watch = (function () {
     if (!track) return;
     clearInterval(track.timer);
     clearInterval(track.finishTimer);
+    clearInterval(track.volTimer);
     saveProgress(track, true);
     track.started = false;
     track = null;
@@ -590,6 +591,47 @@ window.Watch = (function () {
     return ytApi;
   }
 
+  // ---- volume ------------------------------------------------------------
+  // The last volume and mute setting, kept in this browser and shared by both
+  // players, so a video doesn't start at full volume after the last one was
+  // turned down. iOS doesn't let a page set volume (the phone's buttons rule
+  // there), so only the mute setting has any effect on an iPhone.
+  var VOL_KEY = 'watch-volume-v1';
+  function loadVolume() {
+    try {
+      var o = JSON.parse(localStorage.getItem(VOL_KEY));
+      if (o && typeof o.volume === 'number' && o.volume >= 0 && o.volume <= 1) return {volume: o.volume, muted: !!o.muted};
+    } catch (e) {}
+    return null;
+  }
+  function saveVolume(volume, muted) {
+    try { localStorage.setItem(VOL_KEY, JSON.stringify({volume: volume, muted: !!muted})); } catch (e) {}
+  }
+  function rememberVolume(video) {
+    var o = loadVolume();
+    if (o) { video.volume = o.volume; video.muted = o.muted; }
+    video.addEventListener('volumechange', function () { saveVolume(video.volume, video.muted); });
+  }
+  // YouTube's player sends no event when its volume changes, so it's read
+  // once a second. The first reading only sets the baseline, so the embed's
+  // own starting volume never overwrites the saved one.
+  function rememberYouTubeVolume(t, yt) {
+    var o = loadVolume();
+    if (o) {
+      yt.setVolume(Math.round(o.volume * 100));
+      // Only ever mute: unmuting an embed that autoplayed muted (as browsers
+      // can insist) would stop it.
+      if (o.muted) yt.mute();
+    }
+    var last = null;
+    t.volTimer = setInterval(function () {
+      if (!yt.getVolume) return;
+      var now = {volume: yt.getVolume() / 100, muted: yt.isMuted()};
+      if (last && (now.volume !== last.volume || now.muted !== last.muted)) saveVolume(now.volume, now.muted);
+      last = now;
+    }, 1000);
+  }
+
   // How long an archived file gets to become playable before it's taken as
   // one this browser won't play (see play).
   var LOAD_TIMEOUT_MS = 15000;
@@ -631,6 +673,7 @@ window.Watch = (function () {
       stage.innerHTML = '<video controls autoplay playsinline preload="metadata" src="/watch/media/' +
         encodeURIComponent(v.videoId) + '"></video>';
       var video = stage.querySelector('video');
+      rememberVolume(video);
       // iOS ignores autoplay until the page has been tapped; asking while
       // the tap that opened the player is still being handled counts.
       var started = video.play();
@@ -676,7 +719,11 @@ window.Watch = (function () {
         var playing = function (state) { return state === YT.PlayerState.PLAYING; };
         t.yt = new YT.Player(iframe, {events: {
           // The embed autoplays, so it may be playing before the API attaches.
-          onReady: function (e) { if (track === t && playing(e.target.getPlayerState())) t.started = true; },
+          onReady: function (e) {
+            if (track !== t) return;
+            rememberYouTubeVolume(t, e.target);
+            if (playing(e.target.getPlayerState())) t.started = true;
+          },
           onStateChange: function (e) {
             if (track !== t) return;
             if (playing(e.data)) t.started = true;
