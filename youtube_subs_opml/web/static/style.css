@@ -2015,6 +2015,14 @@ section.focused > * > .w-sec-hint { display: inline; }
 }
 .w-player-stage { position: relative; aspect-ratio: 16 / 9; background: #000; }
 .w-player-stage video, .w-player-stage iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #000; }
+/* Over the top third of a YouTube video, on touch screens: somewhere for a
+   swipe down to close the player to start (see watch.js). It leaves the
+   embed's play button, scrubber and buttons along the bottom uncovered. */
+.w-yt-grab { display: none; }
+@media (hover: none) and (pointer: coarse) {
+  .w-yt-grab { display: block; position: absolute; top: 0; left: 0; right: 0; height: 33%; z-index: 1; }
+  .watch.theater .w-yt-grab { display: none; }
+}
 .w-player-info { display: flex; flex-direction: column; gap: 10px; padding: 14px 18px 12px; }
 /* Chapters: a strip under the video to click through them, each segment
    labelled with its title (cut short with an ellipsis where it doesn't fit),

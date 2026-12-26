@@ -162,9 +162,10 @@ window.Watch = (function () {
 
   // ---- swipe down to close ----------------------------------------------
   // On a touch screen, dragging the player down closes it, as in the YouTube
-  // app. Touches on YouTube's embed stay inside its iframe, so there it's the
-  // details under the video that drag; an archived video drags by the video
-  // too. Only from the top of the sheet: scrolled down, a drag scrolls.
+  // app: by the video or the details under it. Touches on YouTube's embed
+  // stay inside its iframe, so over the top of that video lies a see-through
+  // strip (.w-yt-grab, see play) for the drag to start on. Only from the top
+  // of the sheet: scrolled down, a drag scrolls.
   var SWIPE_CLOSE_PX = 120, SWIPE_CLOSE_SPEED = 0.6;   // dragged this far, or flicked this fast (px/ms)
   function swipeToClose() {
     var start = null, dragging = false, dy = 0;
@@ -670,10 +671,29 @@ window.Watch = (function () {
 
     if (source === 'file') {
       // playsinline: an iPhone otherwise jumps straight to its own fullscreen player.
+      // The #t= fragment has the browser itself start loading and playing at
+      // the resume point. Setting currentTime once metadata arrives isn't
+      // enough on its own: Safari plays from the start and only honours it
+      // seconds later, if at all.
       stage.innerHTML = '<video controls autoplay playsinline preload="metadata" src="/watch/media/' +
-        encodeURIComponent(v.videoId) + '"></video>';
+        encodeURIComponent(v.videoId) + (resumedAt ? '#t=' + resumedAt : '') + '"></video>';
       var video = stage.querySelector('video');
       rememberVolume(video);
+      // Until playback reaches the resume point its position is the start,
+      // which mustn't be saved over the point being resumed from.
+      var reached = !resumedAt;
+      var checkReached = function () {
+        if (!reached && video.currentTime >= resumedAt - 1) reached = true;
+        if (reached && track === t && !video.paused) t.started = true;
+      };
+      // A browser that ignored the fragment: seek by hand, though not at
+      // loadedmetadata, which Safari mishandles.
+      video.addEventListener('canplay', function () {
+        if (!reached && video.currentTime < resumedAt - 1) video.currentTime = resumedAt;
+      }, {once: true});
+      // Someone who scrubs before the jump lands has picked their own place.
+      video.addEventListener('seeked', function () { reached = true; checkReached(); });
+      video.addEventListener('timeupdate', checkReached);
       // iOS ignores autoplay until the page has been tapped; asking while
       // the tap that opened the player is still being handled counts.
       var started = video.play();
@@ -688,11 +708,10 @@ window.Watch = (function () {
         // plays as sound over black, which is no better than an error.
         if (!video.videoWidth) { if (track === t) fallBack(v); return; }
         if (track === t) setShape(video.videoWidth, video.videoHeight);
-        if (resumedAt) video.currentTime = resumedAt;
       }, {once: true});
       t = startTracking(v, function () { return video.currentTime; }, function () { return video.duration; },
         function (sec) { video.currentTime = sec; });
-      video.addEventListener('playing', function () { if (track === t) t.started = true; });
+      video.addEventListener('playing', checkReached);
       video.addEventListener('pause', function () { saveProgress(t); });
       if (v.jellyfin) {
         // Tell Jellyfin once it's essentially been watched, so it stops
@@ -707,10 +726,19 @@ window.Watch = (function () {
     } else {
       stage.innerHTML = '<iframe src="https://www.youtube-nocookie.com/embed/' + encodeURIComponent(v.videoId) +
         '?autoplay=1&playsinline=1&rel=0&enablejsapi=1&origin=' + encodeURIComponent(location.origin) +
-        (resumedAt ? '&start=' + resumedAt : '') + '" title="' + esc(v.title) +
+        // The embed only takes whole seconds.
+        (resumedAt ? '&start=' + Math.floor(resumedAt) : '') + '" title="' + esc(v.title) +
         '" allow="autoplay; encrypted-media; picture-in-picture; fullscreen"' +
-        ' allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>';
+        ' allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>' +
+        // Touch screens only (see the CSS): catches a swipe down on the top
+        // of the video, which the iframe would otherwise keep to itself. A
+        // tap on it plays or pauses, as a tap there would have.
+        '<div class="w-yt-grab" aria-hidden="true"></div>';
       var iframe = stage.querySelector('iframe');
+      stage.querySelector('.w-yt-grab').addEventListener('click', function () {
+        if (!t.yt || !t.yt.getPlayerState || !window.YT) return;
+        if (t.yt.getPlayerState() === YT.PlayerState.PLAYING) t.yt.pauseVideo(); else t.yt.playVideo();
+      });
       t = startTracking(v, function () { return t.yt && t.yt.getCurrentTime(); }, function () { return t.yt && t.yt.getDuration(); },
         function (sec) { if (t.yt && t.yt.seekTo) t.yt.seekTo(sec, true); });
       // Without the API the video still plays; it just isn't tracked.
