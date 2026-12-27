@@ -730,7 +730,7 @@ window.Watch = (function () {
         (resumedAt ? '&start=' + Math.floor(resumedAt) : '') + '" title="' + esc(v.title) +
         '" allow="autoplay; encrypted-media; picture-in-picture; fullscreen"' +
         ' allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>' +
-        // Touch screens only (see the CSS): catches a swipe down on the top
+        // Touch screens only (see the CSS): catches a swipe down on the top left
         // of the video, which the iframe would otherwise keep to itself. A
         // tap on it plays or pauses, as a tap there would have.
         '<div class="w-yt-grab" aria-hidden="true"></div>';
