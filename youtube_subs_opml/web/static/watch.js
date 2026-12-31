@@ -158,6 +158,26 @@ window.Watch = (function () {
       }
     }, true);
     swipeToClose();
+    fitToScreen();
+  }
+
+  // ---- fit to the screen -----------------------------------------------
+  // How much of the player sits under the video (the chapter and SponsorBlock
+  // strips, the details and buttons), as --under-video, so the full-screen
+  // sheet on a wide touch screen can size the video to leave room for it
+  // (see style.css). An open chapter list isn't counted: opening it scrolls
+  // rather than shrinking the video.
+  function fitToScreen() {
+    if (!window.ResizeObserver) return;
+    var player = overlay.querySelector('.w-player');
+    var measure = function () {
+      if (overlay.hidden) return;
+      var list = info.querySelector('.w-chapters[open] ol');
+      var h = player.offsetHeight - stage.offsetHeight - (list ? list.offsetHeight : 0);
+      overlay.style.setProperty('--under-video', Math.max(0, Math.round(h)) + 'px');
+    };
+    var ro = new ResizeObserver(measure);
+    [info, chBar, sbBar].forEach(function (el) { ro.observe(el); });
   }
 
   // ---- swipe down to close ----------------------------------------------
@@ -657,6 +677,9 @@ window.Watch = (function () {
     o = o || {};
     var opening = !isOpen();
     ensureOverlay();
+    // Each video starts at the top of the sheet, not wherever the last one
+    // was scrolled to.
+    if (!isTheater()) overlay.scrollTop = 0;
     stopTracking();   // the video being replaced
     var onClose = o.onClose || opts.onClose;
     opts = o;
