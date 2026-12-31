@@ -633,6 +633,19 @@ window.Watch = (function () {
     }, 1000);
   }
 
+  // YouTube turns captions on by itself (auto-generated ones included), and
+  // the embed ignores cc_load_policy=0 once a viewer has ever had them on.
+  // So switch them off as the captions module first appears for each video,
+  // and only then: turning them back on with the CC button sticks.
+  function captionsOff(t, yt) {
+    if (t.captionsOff || !yt.getOptions) return;
+    var mods = yt.getOptions() || [];
+    if (mods.indexOf('captions') < 0 && mods.indexOf('cc') < 0) return;
+    t.captionsOff = true;
+    try { yt.setOption('captions', 'track', {}); } catch (e) {}
+    try { yt.unloadModule('captions'); yt.unloadModule('cc'); } catch (e) {}
+  }
+
   // How long an archived file gets to become playable before it's taken as
   // one this browser won't play (see play).
   var LOAD_TIMEOUT_MS = 15000;
@@ -725,7 +738,7 @@ window.Watch = (function () {
       }
     } else {
       stage.innerHTML = '<iframe src="https://www.youtube-nocookie.com/embed/' + encodeURIComponent(v.videoId) +
-        '?autoplay=1&playsinline=1&rel=0&enablejsapi=1&origin=' + encodeURIComponent(location.origin) +
+        '?autoplay=1&playsinline=1&rel=0&cc_load_policy=0&enablejsapi=1&origin=' + encodeURIComponent(location.origin) +
         // The embed only takes whole seconds.
         (resumedAt ? '&start=' + Math.floor(resumedAt) : '') + '" title="' + esc(v.title) +
         '" allow="autoplay; encrypted-media; picture-in-picture; fullscreen"' +
@@ -752,9 +765,11 @@ window.Watch = (function () {
             rememberYouTubeVolume(t, e.target);
             if (playing(e.target.getPlayerState())) t.started = true;
           },
+          // The captions module loads (firing this) once playback starts.
+          onApiChange: function (e) { if (track === t) captionsOff(t, e.target); },
           onStateChange: function (e) {
             if (track !== t) return;
-            if (playing(e.data)) t.started = true;
+            if (playing(e.data)) { t.started = true; captionsOff(t, e.target); }
             else if (e.data === YT.PlayerState.PAUSED || e.data === YT.PlayerState.ENDED) saveProgress(t);
           }
         }});
