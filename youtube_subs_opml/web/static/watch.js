@@ -670,6 +670,9 @@ window.Watch = (function () {
     o = o || {};
     var opening = !isOpen();
     ensureOverlay();
+    // Each video starts at the top of the sheet, not wherever the last one
+    // was scrolled to.
+    if (!isTheater()) overlay.scrollTop = 0;
     stopTracking();   // the video being replaced
     var onClose = o.onClose || opts.onClose;
     opts = o;
