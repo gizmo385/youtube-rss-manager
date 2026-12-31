@@ -2148,14 +2148,15 @@ section.focused > * > .w-sec-hint { display: inline; }
   .w-player-overlay { padding-left: 0; padding-right: 0; }
 }
 /* A wide touch screen's sheet: the video as wide as the screen, unless that
-   would make it taller than the screen, with its details and buttons a
-   scroll below. The sheet runs to the screen's edges, under the status bar
-   strips (the Duo's: one across the top, one down the right side with the
-   clock and icons at its top), as the feed does. A phone held sideways
-   (max-height: 500px) keeps clear of its notch. */
+   would make it taller than the space below the top status bar strip, with
+   its details and buttons a scroll below. It stays under that strip, so the
+   screen's rounded corners and the clock don't cover the video's top
+   corners, but runs to the side edges, under a status bar down one side
+   (the Duo's), as the feed does. A phone held sideways (max-height: 500px)
+   keeps clear of its notch. */
 @media (min-width: 861px) and (min-height: 501px) and (hover: none) and (pointer: coarse) {
-  .w-player-overlay { padding-top: 0; padding-left: 0; padding-right: 0; }
-  .w-player { width: min(100%, calc((var(--vh) - var(--safe-b)) * 16 / 9)); }
+  .w-player-overlay { padding-left: 0; padding-right: 0; }
+  .w-player { width: min(100%, calc((var(--vh) - var(--safe-t) - var(--safe-b)) * 16 / 9)); }
 }
 /* Touch: bigger buttons, and no key hints (or theater mode) without a keyboard. */
 @media (hover: none) and (pointer: coarse) {
