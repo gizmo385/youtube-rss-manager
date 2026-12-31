@@ -2147,16 +2147,15 @@ section.focused > * > .w-sec-hint { display: inline; }
 @media (max-width: 860px) and (min-height: 501px) {
   .w-player-overlay { padding-left: 0; padding-right: 0; }
 }
-/* A wide touch screen's sheet: the video, its details and buttons all on
-   screen at once, the video as wide as that allows. --under-video is the
-   height of everything under the video (watch.js measures it). The sheet
-   runs to the screen's edges, under the status bar strips (the Duo's: one
-   across the top, one down the right side with the clock and icons at its
-   top), as the feed does. A phone held sideways (max-height: 500px) keeps
-   clear of its notch. */
+/* A wide touch screen's sheet: the video as wide as the screen, unless that
+   would make it taller than the screen, with its details and buttons a
+   scroll below. The sheet runs to the screen's edges, under the status bar
+   strips (the Duo's: one across the top, one down the right side with the
+   clock and icons at its top), as the feed does. A phone held sideways
+   (max-height: 500px) keeps clear of its notch. */
 @media (min-width: 861px) and (min-height: 501px) and (hover: none) and (pointer: coarse) {
   .w-player-overlay { padding-top: 0; padding-left: 0; padding-right: 0; }
-  .w-player { width: min(100%, calc((var(--vh) - var(--safe-b) - var(--under-video, 0px)) * 16 / 9)); }
+  .w-player { width: min(100%, calc((var(--vh) - var(--safe-b)) * 16 / 9)); }
 }
 /* Touch: bigger buttons, and no key hints (or theater mode) without a keyboard. */
 @media (hover: none) and (pointer: coarse) {
