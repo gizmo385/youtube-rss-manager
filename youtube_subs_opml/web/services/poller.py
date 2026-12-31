@@ -37,6 +37,13 @@ Followed YouTube playlists are polled like channels, from the playlist's own
 feed (see ``youtube_subs_opml.playlists``). Their entries are recorded as videos
 of the channels that uploaded them, plus a ``playlist_videos`` row each. Having
 no videos of their own, they never count as dormant and are polled every sweep.
+
+A playlist's feed is its *first* 15 items in the owner's order, not its newest,
+and a series usually adds each episode at the end. So when a playlist's feed
+comes back full and ``YOUTUBE_API_KEY`` is set, its newest items are read from
+the Data API instead, paging through the whole playlist, at most once per
+playlist per ``youtube_playlist_api_interval_minutes``. In between, the cached
+feed from the last API read is kept rather than replaced by the RSS one.
 """
 
 from __future__ import annotations
@@ -86,6 +93,10 @@ _RETRY_STATUSES = frozenset({404, 429, 500, 502, 503})
 # web app is a single process, and a restart costs at most one extra quota unit
 # per channel.
 _api_fallback_at: dict[str, float] = {}
+
+# playlist_id -> time.monotonic() of its last full read from the Data API
+# because its feed was full (see ``_long_playlist``). In memory, as above.
+_playlist_api_at: dict[str, float] = {}
 
 # channel_id -> time.monotonic() of its last poll in a sweep. In memory for the
 # same reason: after a restart every channel is simply due again.
@@ -315,6 +326,11 @@ def poll_channel(channel_id: str, db: Session, client: httpx.Client | None = Non
     else:
         _record_poll(channel_attrs, "ok", str(resp.status_code), started)
         content = resp.content
+        if is_playlist:
+            has_cache = db.get(ChannelFeedCache, channel_id) is not None
+            content = _long_playlist(channel_id, content, channel_attrs, client, has_cache=has_cache)
+            if content is None:
+                return 0
     finally:
         if owns_client:
             client.close()
@@ -465,6 +481,48 @@ def _api_fallback(
         return None
     logger.info("Polled %s via the Data API after its RSS feed failed", channel_id)
     metrics.feed_api_fallbacks.add(1, {**channel_attrs, "outcome": "ok"})
+    return content
+
+
+def _long_playlist(
+    playlist_id: str, rss: bytes, channel_attrs: dict[str, str], client: httpx.Client, *, has_cache: bool
+) -> bytes | None:
+    """What to record for a playlist whose RSS feed was fetched.
+
+    The RSS feed itself unless it's full (so the playlist may run past it) and
+    an API key is set. Then the playlist's newest items from the Data API, at
+    most once per ``youtube_playlist_api_interval_minutes``. None in between, or
+    if the API fails, to keep the cached feed from the last API read rather
+    than replace it with the playlist's oldest items; but the RSS feed if
+    there's no cached feed yet, since something beats a 503.
+    """
+    settings = get_settings()
+    if not settings.youtube_api_key:
+        return rss
+    try:
+        if len(_parse_entries(rss)) < uploads_api.FEED_SIZE:
+            return rss
+    except ET.ParseError:
+        return rss
+    fallback = None if has_cache else rss
+    now = time.monotonic()
+    last = _playlist_api_at.get(playlist_id)
+    if last is not None and now - last < settings.youtube_playlist_api_interval_minutes * 60:
+        return fallback
+    _playlist_api_at[playlist_id] = now
+    attrs = {**channel_attrs, "reason": "long_playlist"}
+    try:
+        content = uploads_api.fetch_playlist_feed(
+            playlist_id, client, settings.youtube_api_key, title=channel_attrs["channel"]
+        )
+    except httpx.HTTPError as exc:
+        reason = uploads_api.error_reason(exc.response) if isinstance(exc, httpx.HTTPStatusError) else ""
+        logger.warning(
+            "Data API read of long playlist %s failed: %s%s", playlist_id, exc, f" ({reason})" if reason else ""
+        )
+        metrics.feed_api_fallbacks.add(1, {**attrs, "outcome": "error"})
+        return fallback
+    metrics.feed_api_fallbacks.add(1, {**attrs, "outcome": "ok"})
     return content
 
 

@@ -6,8 +6,8 @@ rest of YouTube (and the Data API) keeps working.
 
 A channel's uploads are the public playlist ``UU<id>``, so an API key is enough;
 no linked account, and so nothing that expires. Each call costs 1 unit of the
-default 10,000/day quota, which is why the poller limits how often it falls back
-per channel.
+default 10,000/day quota (a followed playlist, paged through in full, 1 per 50
+items), which is why the poller limits how often it falls back per channel.
 
 The result mimics the RSS feed closely enough that everything downstream (the
 poller's entry parsing, the feed cache, the proxy's filtering) treats it the
@@ -29,6 +29,11 @@ from youtube_subs_opml.opml import FEED_URL
 _PLAYLIST_ITEMS_URL = "https://www.googleapis.com/youtube/v3/playlistItems"
 # What the RSS feed carries.
 _MAX_RESULTS = 15
+FEED_SIZE = _MAX_RESULTS
+# Paging through a followed playlist: the API's largest page, and a cap so a
+# huge playlist can't eat the quota (1 unit a page; 20 pages is 1,000 videos).
+_PLAYLIST_PAGE_SIZE = 50
+_MAX_PLAYLIST_PAGES = 20
 
 _ATOM = "http://www.w3.org/2005/Atom"
 _YT = "http://www.youtube.com/xml/schemas/2015"
@@ -61,18 +66,52 @@ def fetch_uploads_feed(channel_id: str, client: httpx.Client, api_key: str, *, t
     return build_feed(channel_id, resp.json().get("items", []), title=title)
 
 
-def playlist_url(playlist_id: str) -> str:
-    """The playlistItems request for a followed playlist's first items."""
-    params = {"part": "snippet,contentDetails", "playlistId": playlist_id, "maxResults": _MAX_RESULTS}
+def playlist_url(playlist_id: str, page_token: str | None = None) -> str:
+    """The playlistItems request for one page of a followed playlist."""
+    params = {"part": "snippet,contentDetails", "playlistId": playlist_id, "maxResults": _PLAYLIST_PAGE_SIZE}
+    if page_token:
+        params["pageToken"] = page_token
     return f"{_PLAYLIST_ITEMS_URL}?{urlencode(params)}"
 
 
 def fetch_playlist_feed(playlist_id: str, client: httpx.Client, api_key: str, *, title: str = "") -> bytes:
-    """``fetch_uploads_feed`` for a followed playlist, rendered as the
-    playlist's own RSS feed would be."""
-    resp = client.get(playlist_url(playlist_id), headers={"X-Goog-Api-Key": api_key})
-    resp.raise_for_status()
-    return build_playlist_feed(playlist_id, resp.json().get("items", []), title=title)
+    """A followed playlist's ``FEED_SIZE`` newest items, rendered as the
+    playlist's own RSS feed would be.
+
+    Unlike a channel's uploads, a playlist is in whatever order its owner keeps
+    it, and a series usually adds each episode at the end. Both its RSS feed and
+    the API's first page are its first items, so a playlist past ``FEED_SIZE``
+    would never show a new episode. This pages through the whole playlist (1
+    quota unit per 50 items, up to ``_MAX_PLAYLIST_PAGES``) and keeps the ones
+    added to it most recently. Raises ``httpx.HTTPError`` like
+    ``fetch_uploads_feed``.
+    """
+    items: list[dict] = []
+    token: str | None = None
+    for _ in range(_MAX_PLAYLIST_PAGES):
+        resp = client.get(playlist_url(playlist_id, token), headers={"X-Goog-Api-Key": api_key})
+        resp.raise_for_status()
+        data = resp.json()
+        items.extend(data.get("items", []))
+        token = data.get("nextPageToken")
+        if not token:
+            break
+    return build_playlist_feed(playlist_id, newest_items(items), title=title)
+
+
+def newest_items(items: list[dict], count: int = FEED_SIZE) -> list[dict]:
+    """The ``count`` playlist items added most recently, newest first, as a
+    channel's feed lists them. Added time is ``snippet.publishedAt``; ties
+    (a batch added at once) go by the video's own publish time."""
+
+    def key(item: dict) -> tuple[str, str]:
+        snippet = item.get("snippet", {})
+        added = snippet.get("publishedAt") or ""
+        published = item.get("contentDetails", {}).get("videoPublishedAt") or ""
+        return (_iso(added) if added else "", _iso(published) if published else "")
+
+    live = [i for i in items if "videoOwnerChannelId" in i.get("snippet", {})]
+    return sorted(live, key=key, reverse=True)[:count]
 
 
 def fetch_uploads_page(

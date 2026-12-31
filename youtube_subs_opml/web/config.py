@@ -68,6 +68,11 @@ class Settings(BaseSettings):
     # outage, so sweeps keep to the 20-minute interval and a channel falls back
     # on every other one. At 60, channels went ~90 minutes between refreshes.
     youtube_api_fallback_interval_minutes: int = Field(30)
+    # Minimum gap between Data API reads of a followed playlist whose RSS feed is
+    # full. That feed is the playlist's first 15 items, not its newest, so a
+    # series that adds episodes at the end needs the API to see them. Each read
+    # pages through the whole playlist: 1 unit per 50 videos.
+    youtube_playlist_api_interval_minutes: int = Field(60)
     # Quota units a day the history backfill may spend fetching channels' older
     # uploads (beyond the ~15 on their feed) for search: 1 unit per 50 videos,
     # so the default covers ~100,000 videos a day and leaves most of the

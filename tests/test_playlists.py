@@ -355,6 +355,118 @@ def test_failed_playlist_feed_falls_back_to_the_playlist_items(db, monkeypatch):
     assert db.get(Channel, GUEST).title == "A Guest Channel"
 
 
+def _item(vid: str, added: datetime) -> dict:
+    """A playlistItems result for ``vid``, added to the playlist at ``added``
+    and published an hour before."""
+    return {
+        "snippet": {
+            "publishedAt": added.isoformat().replace("+00:00", "Z"),
+            "title": f"Episode {vid}",
+            "resourceId": {"videoId": vid},
+            "videoOwnerChannelId": OWNER,
+            "videoOwnerChannelTitle": "Lex Fridman",
+        },
+        "contentDetails": {"videoPublishedAt": (added - timedelta(hours=1)).isoformat().replace("+00:00", "Z")},
+    }
+
+
+# A series playlist of 20 episodes, oldest first, a new one added each week.
+_SERIES = [_item(f"ep_week_{n:03d}", NOW - timedelta(weeks=20 - n)) for n in range(1, 21)]
+# Its RSS feed: the playlist's first 15, i.e. the oldest.
+_FULL_FEED = _feed(*((i["snippet"]["resourceId"]["videoId"], OWNER, "Lex Fridman", NOW) for i in _SERIES[:15]))
+
+
+@pytest.fixture
+def api_settings(monkeypatch):
+    monkeypatch.setattr(
+        poller,
+        "get_settings",
+        lambda: SimpleNamespace(
+            poll_max_retries=0,
+            poll_channel_delay_seconds=0,
+            youtube_api_key="key",
+            youtube_api_fallback_interval_minutes=30,
+            youtube_playlist_api_interval_minutes=60,
+        ),
+    )
+    poller._api_fallback_at.clear()
+    poller._playlist_api_at.clear()
+
+
+def _series_client(*, api_status: int = 200) -> tuple[httpx.Client, list[str]]:
+    """The RSS feed is the full one; the API serves ``_SERIES`` 10 to a page."""
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        if request.url.host == "www.youtube.com":
+            return httpx.Response(200, content=_FULL_FEED)
+        if api_status != 200:
+            return httpx.Response(api_status)
+        start = int(request.url.params.get("pageToken") or 0)
+        page: dict[str, object] = {"items": _SERIES[start : start + 10]}
+        if start + 10 < len(_SERIES):
+            page["nextPageToken"] = str(start + 10)
+        return httpx.Response(200, json=page)
+
+    return httpx.Client(transport=httpx.MockTransport(handler)), calls
+
+
+def _members(db) -> set[str]:
+    return set(db.execute(select(PlaylistVideo.video_id).where(PlaylistVideo.playlist_id == PID)).scalars())
+
+
+def test_full_playlist_feed_reads_the_newest_items_from_the_api(db, api_settings):
+    client, calls = _series_client()
+    assert poller.poll_channel(PID, db, client) == 15
+    db.commit()
+
+    assert calls == [playlists.feed_url(PID), uploads_api.playlist_url(PID), uploads_api.playlist_url(PID, "10")]
+    newest = {f"ep_week_{n:03d}" for n in range(6, 21)}
+    assert _members(db) == newest
+    # Readers get the newest too, newest first like a channel's feed.
+    cached = poller._parse_entries(db.get(ChannelFeedCache, PID).xml)
+    assert [e.video_id for e in cached][:2] == ["ep_week_020", "ep_week_019"]
+    assert cached[0].published == NOW - timedelta(hours=1)
+
+
+def test_full_playlist_keeps_its_api_feed_between_api_reads(db, api_settings):
+    client, calls = _series_client()
+    poller.poll_channel(PID, db, client)
+    db.commit()
+    cached = db.get(ChannelFeedCache, PID).xml
+
+    calls.clear()
+    assert poller.poll_channel(PID, db, client) == 0
+    db.commit()
+    # Only the RSS feed was fetched, and its oldest items didn't replace the cache.
+    assert calls == [playlists.feed_url(PID)]
+    assert db.get(ChannelFeedCache, PID).xml == cached
+    assert "ep_week_001" not in _members(db)
+
+
+def test_full_playlist_uses_its_rss_feed_if_the_api_fails_first_time(db, api_settings):
+    client, _ = _series_client(api_status=403)
+    assert poller.poll_channel(PID, db, client) == 15
+    db.commit()
+    # Better than no feed at all.
+    assert db.get(ChannelFeedCache, PID).xml == _FULL_FEED
+
+
+def test_short_playlist_feed_skips_the_api(db, api_settings):
+    client, calls = _client(FEED)
+    assert poller.poll_channel(PID, db, client) == 2
+    assert calls == [playlists.feed_url(PID)]
+
+
+def test_newest_items_by_when_they_were_added():
+    added_late = _item("ep_old_late", NOW + timedelta(hours=1))
+    added_late["contentDetails"]["videoPublishedAt"] = "2020-01-01T00:00:00Z"
+    gone = {"snippet": {"publishedAt": "2026-12-01T00:00:00Z", "resourceId": {"videoId": "ep_gone_001"}}}
+    picked = uploads_api.newest_items([*_SERIES, added_late, gone], count=3)
+    assert [i["snippet"]["resourceId"]["videoId"] for i in picked] == ["ep_old_late", "ep_week_020", "ep_week_019"]
+
+
 def test_playlist_feed_rendering_names_each_uploader():
     xml = uploads_api.build_playlist_feed(
         PID,
