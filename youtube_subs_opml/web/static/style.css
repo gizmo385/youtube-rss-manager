@@ -2157,6 +2157,9 @@ section.focused > * > .w-sec-hint { display: inline; }
 @media (min-width: 861px) and (min-height: 501px) and (hover: none) and (pointer: coarse) {
   .w-player-overlay { padding-left: 0; padding-right: 0; }
   .w-player { width: min(100%, calc((var(--vh) - var(--safe-t) - var(--safe-b)) * 16 / 9)); }
+  /* Tighter details, so on the Duo (16:9 at full width leaves about 145px)
+     a one-line title and the buttons fit under the video without scrolling. */
+  .w-player-info { gap: 7px; padding: 8px 12px 8px; }
 }
 /* Touch: bigger buttons, and no key hints (or theater mode) without a keyboard. */
 @media (hover: none) and (pointer: coarse) {
