@@ -2212,7 +2212,7 @@ section.focused > * > .w-sec-hint { display: inline; }
 .w-player.portrait:has(> .w-player-sb:not(:empty)) { --below: 4px; }
 .w-player.portrait:has(> .w-player-ch:not(:empty)):has(> .w-player-sb:not(:empty)) { --below: 26px; }
 .w-player.portrait .w-player-stage { aspect-ratio: var(--arw) / var(--arh); max-height: calc(100cqh - 150px); }
-@container player (min-width: 640px) {
+@container player (min-width: 640px) and ((orientation: landscape) or (min-width: 760px)) {
   .w-player.portrait {
     width: auto; display: grid; grid-template-columns: auto minmax(280px, 420px);
     align-items: start; justify-content: center;
@@ -2227,23 +2227,14 @@ section.focused > * > .w-sec-hint { display: inline; }
   }
   .w-player.portrait .w-pspacer { flex-basis: 100%; }
 }
-/* Upright and a little narrower (a folding phone opened up): still beside
-   it, in a narrower column at the bottom, clear of a status bar's clock and
-   icons in the top corner, and the two centred on the screen. Below this
-   (phones), there's no room. */
+/* Upright and a little narrower (a folding phone opened up): the video as
+   tall as the screen, centred, its details a scroll below. Below this
+   (phones), it leaves the title showing under it instead. */
 @container player (min-width: 540px) and (max-width: 759.98px) and (orientation: portrait) {
-  .w-player.portrait {
-    width: auto; display: grid; grid-template-columns: auto minmax(220px, 1fr);
-    align-items: end; justify-content: center; margin: auto;
-  }
-  .w-player.portrait > :not(.w-player-info) { grid-column: 1; }
-  .w-player.portrait > .w-player-stage { align-self: start; }
-  .w-player.portrait .w-player-info { grid-column: 2; grid-row: 1 / span 3; padding: 16px 14px 20px; }
   .w-player.portrait .w-player-stage {
-    max-height: none;
-    height: min(calc(100cqh - 2px - var(--below)), calc((100cqw - 220px) * var(--arh) / var(--arw)));
+    max-height: none; max-width: 100%; margin: 0 auto;
+    height: min(calc(100cqh - var(--below)), calc(100cqw * var(--arh) / var(--arw)));
   }
-  .w-player.portrait .w-pspacer { flex-basis: 100%; }
 }
 .watch.theater .w-player.portrait { width: 100%; min-width: 0; }
 .watch.theater .w-player.portrait .w-player-info { padding: 0 0 0 28px; }
