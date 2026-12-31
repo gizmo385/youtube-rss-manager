@@ -2213,7 +2213,7 @@ section.focused > * > .w-sec-hint { display: inline; }
 .w-player.portrait:has(> .w-player-sb:not(:empty)) { --below: 4px; }
 .w-player.portrait:has(> .w-player-ch:not(:empty)):has(> .w-player-sb:not(:empty)) { --below: 26px; }
 .w-player.portrait .w-player-stage { aspect-ratio: var(--arw) / var(--arh); max-height: calc(100cqh - 150px); }
-@container player (min-width: 760px) {
+@container player (min-width: 640px) {
   .w-player.portrait {
     width: auto; display: grid; grid-template-columns: auto minmax(280px, 420px);
     align-items: start; justify-content: center;
@@ -2228,11 +2228,11 @@ section.focused > * > .w-sec-hint { display: inline; }
   }
   .w-player.portrait .w-pspacer { flex-basis: 100%; }
 }
-/* A little narrower (a folding phone opened up, held upright): still beside
+/* Upright and a little narrower (a folding phone opened up): still beside
    it, in a narrower column at the bottom, clear of a status bar's clock and
    icons in the top corner, and the two centred on the screen. Below this
    (phones), there's no room. */
-@container player (min-width: 540px) and (max-width: 759.98px) {
+@container player (min-width: 540px) and (max-width: 759.98px) and (orientation: portrait) {
   .w-player.portrait {
     width: auto; display: grid; grid-template-columns: auto minmax(220px, 1fr);
     align-items: end; justify-content: center; margin: auto;
