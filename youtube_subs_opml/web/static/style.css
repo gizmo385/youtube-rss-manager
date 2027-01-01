@@ -2155,8 +2155,11 @@ section.focused > * > .w-sec-hint { display: inline; }
    (the Duo's), as the feed does. A phone held sideways (max-height: 500px)
    keeps clear of its notch. */
 @media (min-width: 861px) and (min-height: 501px) and (hover: none) and (pointer: coarse) {
-  .w-player-overlay { padding-left: 0; padding-right: 0; }
-  .w-player { width: min(100%, calc((var(--vh) - var(--safe-t) - var(--safe-b)) * 16 / 9)); }
+  /* A gap above the video, so the screen's rounded corners don't clip its
+     top corners; the buttons under it can be a scroll away for that. */
+  .w-player-overlay { padding-top: max(var(--safe-t), 28px); padding-left: 0; padding-right: 0; }
+  .w-player { width: min(100%, calc((var(--vh) - max(var(--safe-t), 28px) - var(--safe-b)) * 16 / 9)); }
+  .w-player-info { gap: 7px; padding: 8px 12px 8px; }
 }
 /* Touch: bigger buttons, and no key hints (or theater mode) without a keyboard. */
 @media (hover: none) and (pointer: coarse) {
