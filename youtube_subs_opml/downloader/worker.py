@@ -30,7 +30,7 @@ from types import FrameType
 from xml.etree import ElementTree as ET
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from .. import metrics, playlists
@@ -39,6 +39,7 @@ from ..tracing import record_failure, tracer
 from ..web.config import get_settings
 from ..web.db import get_session_factory
 from ..web.models import Channel, Download, DownloadLink, Video, VideoShort
+from ..web.services import chapters
 from ..web.services.archive import (
     channel_intents,
     retained_podcast_ids,
@@ -58,11 +59,11 @@ _IDLE_SLEEP = 30.0
 # Rows stuck in 'downloading' longer than this are assumed orphaned by a crash.
 _STALE_CLAIM = timedelta(hours=6)
 _MAX_ATTEMPTS = 5
-# A video archived before it was this old is probed once more for chapters
-# when it gets there, if it hadn't any (see recheck_chapters)...
-_CHAPTER_RECHECK_AFTER = timedelta(hours=6)
-# ...unless it's older than this by the time the worker gets to it.
-_CHAPTER_RECHECK_UNTIL = timedelta(days=2)
+# How many videos each idle pass asks YouTube about again for chapters (see
+# recheck_chapters). Idle passes come every _IDLE_SLEEP seconds, so this is
+# also a pace: a backlog of old archive drains at a couple of requests a
+# minute rather than all at once.
+_CHAPTER_RECHECKS_PER_PASS = 1
 
 _shutdown = False
 
@@ -186,69 +187,71 @@ def _stored_chapters(meta: ytdlp.VideoMetadata) -> list[dict]:
     ]
 
 
-def _aware(dt: datetime) -> datetime:
-    # SQLite hands timestamps back without their zone; they're stored in UTC.
-    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+def _look_up_chapters(video_id: str) -> list[dict] | None:
+    """YouTube's chapters for a video, auto-generated ones included, as
+    ``Video.chapters`` keeps them; None if YouTube couldn't be asked."""
+    try:
+        return chapters.to_json(chapters.look_up(video_id))
+    except chapters.ChapterLookupError as exc:
+        logger.info("%s", exc)
+        return None
 
 
-def recheck_chapters(db: Session, *, now: datetime | None = None, limit: int = 5) -> int:
-    """Probe again for chapters a video didn't have when it was archived.
+def recheck_chapters(db: Session, *, now: datetime | None = None, limit: int = _CHAPTER_RECHECKS_PER_PASS) -> int:
+    """Ask YouTube again for chapters a video didn't have when we last asked.
 
     New uploads are archived within minutes, often before YouTube has
-    generated its chapters, and the probe was the only time we asked. So once
-    a video is ``_CHAPTER_RECHECK_AFTER`` old, one probed before then with no
-    chapters is probed once more. Ones whose description already has a
-    chapter list are left alone (the player reads those; see
-    services.chapters), and so are ones older than ``_CHAPTER_RECHECK_UNTIL``,
-    so a worker that was down for a while doesn't re-probe its whole archive.
+    generated its chapters, and YouTube can add them any time after. So a
+    video with none is asked about again on a lengthening schedule
+    (services.chapters.lookup_due): at about six hours old, then each time
+    its age has doubled since the last ask. Ones whose description already
+    has a chapter list are left alone (the player reads those). That takes in
+    videos the player looked up (services.chapters.look_up_if_due) as well as
+    archived ones; ones nobody has asked about yet are left to the archive or
+    the player.
 
-    One probe each at most, whatever it finds: a failed one isn't retried.
+    A failed ask counts as an ask: it's tried again on the same schedule.
     Returns the number that turned out to have chapters.
     """
     now = now or datetime.now(UTC)
-    rows = (
-        db.execute(
-            select(Video)
-            .where(
-                Video.chapters.is_not(None),
-                Video.published_at <= now - _CHAPTER_RECHECK_AFTER,
-                Video.published_at >= now - _CHAPTER_RECHECK_UNTIL,
-            )
-            .order_by(Video.published_at.desc())
+    # Every archived video is a candidate, so only the columns the schedule
+    # needs are read, and the rest only for the few that are due.
+    rows = db.execute(
+        select(Video.video_id, Video.chapters, Video.published_at, Video.chapters_checked_at)
+        .where(
+            Video.chapters.is_not(None),
+            Video.published_at <= now - chapters.RECHECK_AFTER,
+            or_(
+                Video.chapters_checked_at.is_(None),
+                Video.chapters_checked_at <= now - chapters.RECHECK_AFTER,
+            ),
         )
-        .scalars()
-        .all()
-    )
-    todo = [
-        v
-        for v in rows
-        # [] is probed and found none; None (which the JSON type may store
-        # as a JSON null, so the query lets it through) is never probed.
-        if v.chapters == []
-        and v.published_at is not None
-        and (
-            v.chapters_checked_at is None
-            or _aware(v.chapters_checked_at) < _aware(v.published_at) + _CHAPTER_RECHECK_AFTER
-        )
-        and not parse_description(v.description)
-    ][:limit]
+        .order_by(Video.published_at.desc())
+    ).all()
+    todo: list[Video] = []
+    for video_id, stored, published_at, checked_at in rows:
+        # [] is asked and found none; None (which the JSON type may store
+        # as a JSON null, so the query lets it through) is never asked.
+        if stored != [] or not chapters.lookup_due(published_at, checked_at, now):
+            continue
+        video = db.get(Video, video_id)
+        if video is None or parse_description(video.description):
+            continue
+        todo.append(video)
+        if len(todo) >= limit:
+            break
 
     found = 0
     for video in todo:
-        try:
-            meta = ytdlp.probe(video.video_id)
-        except ytdlp.ProbeError as exc:
-            logger.info("Chapter re-check failed for %s: %s", video.video_id, exc)
-        else:
-            video.chapters = _stored_chapters(meta)
-            if meta.description:
-                video.description = meta.description
-            if video.chapters or parse_description(video.description):
+        got = _look_up_chapters(video.video_id)
+        if got is not None:
+            video.chapters = got
+            if got:
                 found += 1
         video.chapters_checked_at = now
         db.commit()
     if found:
-        logger.info("Found chapters for %d videos on a second look", found)
+        logger.info("Found chapters for %d videos on a later look", found)
     return found
 
 
@@ -294,9 +297,12 @@ def process(row: Download, db: Session) -> None:
     # Persist the description so podcast feeds can surface it. The poller
     # saves the feed's copy too, but only for the ~15 videos on the feed.
     video.description = meta.description
-    # The in-page player shows these (services.chapters); they include the
-    # auto-generated chapters a description can't give us.
+    # The in-page player shows these (services.chapters). yt-dlp only sees
+    # the ones on the watch page, which no longer carries YouTube's
+    # auto-generated chapters, so when it finds none we ask for those.
     video.chapters = _stored_chapters(meta)
+    if not video.chapters and not parse_description(meta.description):
+        video.chapters = _look_up_chapters(row.video_id) or []
     video.chapters_checked_at = datetime.now(UTC)
 
     # Merged across its channel and any playlists it's in.
