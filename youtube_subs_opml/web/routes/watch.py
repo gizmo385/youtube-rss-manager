@@ -155,8 +155,13 @@ def video_chapters(
 ) -> dict:
     """The video's own chapters (not SponsorBlock's), in seconds, or none.
     ``end`` is null where only the start is known: the next chapter's start,
-    or the end of the video, ends it."""
-    return {"chapters": chapters.to_json(chapters.for_video(db, video_id))}
+    or the end of the video, ends it.
+
+    One we have none for may be asked about on YouTube first (see
+    services.chapters.look_up_if_due). The player asks for these once the
+    video is playing, so the wait for that doesn't hold anything up."""
+    found = chapters.for_video(db, video_id) or chapters.look_up_if_due(db, video_id)
+    return {"chapters": chapters.to_json(found)}
 
 
 @router.get("/media/{video_id}")
